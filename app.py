@@ -1,11 +1,15 @@
+import argparse
 import sqlite3
+import sys
 import tkinter as tk
 import webbrowser
+from contextlib import nullcontext
 from datetime import date
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from catalog import has_preference, load_catalog, match_preferences, search_products
+from demo import demo_notebook
 from notebook import PERCEPTION, PREFERENCE, Note, Notebook, Observation, local_database
 from recipe_ui import RecipeDialog
 
@@ -535,9 +539,10 @@ def show_interests(root, notebook, interests, start_tasting):
 
 
 class App:
-    def __init__(self, root: tk.Tk, notebook: Notebook):
+    def __init__(self, root: tk.Tk, notebook: Notebook, *, demo=False):
         self.root = root
         self.notebook = notebook
+        self.demo = demo
         self.open_id = None
         self.open_note = None
         self.visible = {}
@@ -549,7 +554,7 @@ class App:
         self.status = tk.StringVar(root)
         self.editor_title = tk.StringVar(root)
 
-        root.title("dig_drink · 시음 기록")
+        root.title("dig_drink · 시연 모드" if demo else "dig_drink · 시음 기록")
         root.geometry("1020x680")
         root.minsize(740, 530)
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -557,7 +562,9 @@ class App:
         header = ttk.Frame(root, padding=(18, 14))
         header.pack(fill="x")
         ttk.Label(header, text="시음 기록", font=("맑은 고딕", 19, "bold")).pack(side="left")
-        ttk.Button(header, text="Markdown 가져오기", command=self.import_file).pack(side="right")
+        self.import_button = ttk.Button(header, text="Markdown 가져오기", command=self.import_file,
+                                        state="disabled" if demo else "normal")
+        self.import_button.pack(side="right")
         self.summary_button = ttk.Button(header, text="내 향미 경향", command=self.flavor_summary)
         self.summary_button.pack(side="right", padx=(0, 6))
         self.catalog_button = ttk.Button(header, text="해외 술 탐색", command=self.open_catalog)
@@ -566,6 +573,9 @@ class App:
         self.interests_button.pack(side="right", padx=(0, 6))
         self.recipes_button = ttk.Button(header, text="내 레시피", command=self.open_recipes)
         self.recipes_button.pack(side="right", padx=(0, 6))
+        if demo:
+            ttk.Label(root, text="시연 모드 · 가상 기록을 사용합니다. 창을 닫으면 이번 변경은 사라집니다.",
+                      padding=(18, 0, 18, 8)).pack(fill="x")
 
         panes = ttk.Panedwindow(root, orient="horizontal")
         panes.pack(fill="both", expand=True, padx=18)
@@ -770,6 +780,9 @@ class App:
         return True
 
     def import_file(self):
+        if self.demo:
+            self.status.set("개인 Markdown 가져오기는 일반 모드에서 사용할 수 있습니다.")
+            return
         filename = filedialog.askopenfilename(
             parent=self.root,
             title="시음기록 Markdown 선택",
@@ -796,16 +809,32 @@ class App:
             self.root.destroy()
 
 
-def main():
-    root = tk.Tk()
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="dig_drink 개인 시음 노트")
+    parser.add_argument("--demo", action="store_true", help="임시 가상 기록으로 프로그램을 체험합니다.")
+    args = parser.parse_args(argv)
     try:
-        notebook = Notebook(local_database())
-    except (OSError, sqlite3.Error) as error:
-        messagebox.showerror("시음 기록 열기 실패", str(error), parent=root)
-        root.destroy()
+        root = tk.Tk()
+    except tk.TclError as error:
+        print(f"화면을 열지 못했습니다. {error}", file=sys.stderr)
         return 1
-    App(root, notebook)
-    root.mainloop()
+    try:
+        session = demo_notebook() if args.demo else nullcontext(Notebook(local_database()))
+        with session as notebook:
+            App(root, notebook, demo=args.demo)
+            root.mainloop()
+    except (OSError, ValueError, sqlite3.Error, tk.TclError) as error:
+        title = "시연 모드 실행 실패" if args.demo else "시음 기록 열기 실패"
+        try:
+            messagebox.showerror(title, str(error), parent=root)
+        except tk.TclError:
+            print(f"{title}. {error}", file=sys.stderr)
+        return 1
+    finally:
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass  # 창의 닫기 버튼에서 이미 종료한 경우
     return 0
 
 
