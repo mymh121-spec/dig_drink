@@ -13,7 +13,7 @@ from comparison_ui import show_comparison
 from demo import demo_notebook
 from flavor_conditions_ui import render_tasting_evidence, show_flavor_conditions
 from note_search_ui import NoteSearchPager
-from notebook import PERCEPTION, PREFERENCE, Note, Notebook, Observation, local_database
+from notebook import PERCEPTION, PREFERENCE, Note, Notebook, Observation, label_key, local_database
 from recipe_ui import RecipeDialog
 from release_ui import show_release_history
 from retailer_ui import show_retailers
@@ -105,13 +105,19 @@ class FeedbackDialog(tk.Toplevel):
 
         original = ttk.LabelFrame(form, text="시음 메모 (저장본)", padding=6)
         original.grid(row=2, column=0, columnspan=2, sticky="nsew", pady=(8, 0))
-        body = tk.Text(original, height=3, width=1, wrap="word", font=("맑은 고딕", 10))
-        scrollbar = ttk.Scrollbar(original, orient="vertical", command=body.yview)
-        body.configure(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side="right", fill="y")
-        body.pack(fill="both", expand=True)
-        body.insert("1.0", note.body)
-        body.configure(state="disabled")
+        original.columnconfigure(0, weight=1)
+        original.rowconfigure(0, weight=1)
+        self.original = tk.Text(original, height=3, width=1, wrap="word", exportselection=False,
+                                font=("맑은 고딕", 10))
+        scrollbar = ttk.Scrollbar(original, orient="vertical", command=self.original.yview)
+        self.original.configure(yscrollcommand=scrollbar.set)
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        self.original.grid(row=0, column=0, sticky="nsew")
+        self.original.insert("1.0", note.body)
+        self.original.configure(state="disabled")
+        ttk.Button(original, text="선택한 표현으로 피드백", command=self.use_selected_phrase).grid(
+            row=1, column=0, columnspan=2, sticky="e", pady=(4, 0)
+        )
 
         personal = ttk.LabelFrame(form, text="내 시음", padding=8)
         personal.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(8, 0))
@@ -194,6 +200,30 @@ class FeedbackDialog(tk.Toplevel):
         if self.can_leave():
             self.load(None)
             self.descriptor_entry.focus_set()
+
+    def use_selected_phrase(self):
+        selection = self.original.tag_ranges("sel")
+        phrase = " ".join(self.original.get(*selection).split()) if selection else ""
+        if not phrase:
+            self.status.set("위 시음 메모에서 향이나 맛을 나타내는 표현을 선택해 주세요.")
+            return
+        key = label_key(phrase)
+        if label_key(self.fields["descriptor"].get()) == key:
+            self.status.set("현재 열려 있는 향미입니다.")
+            self.descriptor_entry.focus_set()
+            return
+        if not self.can_leave():
+            return
+        matches = [item_id for item_id, item in self.records.items() if label_key(item.descriptor) == key]
+        if matches:
+            self.load(max(matches))
+            self.status.set("이 시음에 저장한 같은 표현의 피드백을 열었습니다." if len(matches) == 1
+                            else f"같은 표현 {len(matches)}건 중 가장 최근에 추가한 피드백을 열었습니다.")
+        else:
+            self.load(None)
+            self.fields["descriptor"].set(phrase)
+            self.status.set("선택한 표현을 옮겼습니다. 응답을 고른 뒤 저장해 주세요.")
+        self.descriptor_entry.focus_set()
 
     def save(self):
         item = self.form_value()
