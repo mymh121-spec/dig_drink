@@ -4,7 +4,7 @@ import unittest
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from catalog import Product, load_catalog, match_preferences, search_products
+from catalog import Product, Release, load_catalog, match_preferences, matching_releases, search_products
 from notebook import FlavorSummary, Note, Notebook, Observation
 
 
@@ -34,12 +34,22 @@ class CatalogTests(unittest.TestCase):
     def write_data(self, data):
         self.path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
+    def product_with_releases(self):
+        first = Release(label="Batch Alpha", event="생산 종료", when="2019",
+                        details="버번 캐스크 숙성", identifiers=("C-17", "Lot-X"),
+                        url="https://example.org/hidden-alpha", checked_on="2026-10-27")
+        second = Release(label="Batch Beta", event="한정 재출시", when="2024-02-29",
+                         details="셰리 피니시", identifiers=("C-23",),
+                         url="https://example.org/hidden-beta", checked_on="2026-10-28")
+        return replace(self.gin, catalog_id="sample-gin", releases=(second, first))
+
     def test_legacy_utf8_json_preserves_full_products_and_source_fields(self):
         records = [asdict(product) for product in self.products]
         for record in records:
             del record["catalog_id"]
             del record["recipe_url"]
             del record["recipe_summary"]
+            del record["releases"]
         self.write_data(records)
         self.assertCountEqual(load_catalog(self.path), self.products)
         original_key = self.gin.key
@@ -119,6 +129,72 @@ class CatalogTests(unittest.TestCase):
         for query in ("only-in-url", "example.org", "2026-11-09"):
             with self.subTest(query=query):
                 self.assertEqual(search_products(self.products, query), [])
+
+    def test_release_history_roundtrip_preserves_dates_identifiers_and_event_kinds(self):
+        product = self.product_with_releases()
+        second, first = product.releases
+        launch = replace(first, label="앞선 판", event="출시", when="", identifiers=())
+        successor = replace(second, label="후속판", event="후속판 출시")
+        product = replace(product, releases=(second, first, launch, successor))
+        self.write_data([asdict(product), asdict(replace(self.beer, catalog_id="sample-ale"))])
+        loaded, no_history = load_catalog(self.path)
+        self.assertEqual(loaded, product)
+        self.assertEqual(no_history.releases, ())
+
+    def test_release_search_combines_product_fields_with_only_one_release_at_a_time(self):
+        product = self.product_with_releases()
+        second, first = product.releases
+        for query, expected in (
+            ("", (second, first)), ("myro 호밀", (second, first)), ("batch", (second, first)),
+            ("STRASSE 2019 Lot-X 종료", (first,)),
+            ("들꽃 BEta C-23 2024-02-29 셰리 한정", (second,)),
+            ("c-17 셰리", ()), ("Beta 2019", ()),
+            ("hidden-alpha", ()), ("2026-10-28", ()),
+        ):
+            with self.subTest(query=query):
+                self.assertEqual(tuple(matching_releases(product, query)), expected)
+                self.assertEqual(search_products([product], query), [product] if expected else [])
+        self.assertEqual(search_products([product], "2019", country="인도"), [])
+
+    def test_release_data_rejects_invalid_container_fields_and_source_references(self):
+        product = self.product_with_releases()
+        record = asdict(product)
+        valid = asdict(product.releases[0])
+        invalid_fields = [
+            {"label": " "}, {"details": " "}, {"event": "매장 품절"}, {"when": None},
+            {"when": "2024-02"}, {"when": "2025-02-29"}, {"identifiers": "C-23"},
+            {"identifiers": [" "]}, {"identifiers": [7]}, {"url": "file:///release"},
+            {"url": "https:///no-host"}, {"url": "https://example.org:99999/release"},
+            {"checked_on": "2025-09-31"}, {"checked_on": "2026"},
+        ]
+        missing = valid.copy()
+        del missing["checked_on"]
+        duplicate = {**valid, "label": "  ＢATCH\tBETA  "}
+        invalid_releases = [None, valid, "bad", [42], [missing], [valid, duplicate]]
+        invalid_releases.extend([{**valid, **fields}] for fields in invalid_fields)
+        for releases in invalid_releases:
+            with self.subTest(releases=releases):
+                self.write_data([{**record, "releases": releases}])
+                with self.assertRaises(ValueError):
+                    load_catalog(self.path)
+
+    def test_numeric_batch_and_cask_queries_match_the_whole_identifier_in_one_release(self):
+        product = self.product_with_releases()
+        template = product.releases[0]
+        first = replace(template, label="Batch 1", when="2008", identifiers=("419/2007",))
+        second = replace(template, label="Batch 2", when="2011", identifiers=("#19/2007",))
+        tenth = replace(template, label="Batch 10", when="2023", identifiers=("80/2019",))
+        product = replace(product, releases=(second, tenth, first))
+        for query, expected in (
+            ("Batch 1", (first,)), ("Batch 10", (tenth,)),
+            ("배치 1", (first,)), ("Batch #1", (first,)),
+            ("419/2007", (first,)), ("#419/2007", (first,)),
+            ("19/2007", (second,)), ("#19/2007", (second,)),
+            ("9/2007", ()), ("Batch 1 19/2007", ()), ("배치 1 #419/2007", (first,)),
+        ):
+            with self.subTest(query=query):
+                self.assertEqual(tuple(matching_releases(product, query)), expected)
+                self.assertEqual(search_products([product], query), [product] if expected else [])
 
     def test_preference_match_uses_exact_normalized_tags_and_counts_each_summary_once(self):
         profile = FlavorSummary("  Ｃafé   Rose  ", (), {}, {"좋았음": 2})

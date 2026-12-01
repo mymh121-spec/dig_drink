@@ -10,6 +10,17 @@ from notebook import FlavorSummary, label_key, search_key
 
 
 @dataclass(frozen=True)
+class Release:
+    label: str
+    event: str
+    when: str
+    details: str
+    identifiers: tuple[str, ...]
+    url: str
+    checked_on: str
+
+
+@dataclass(frozen=True)
 class Product:
     name: str
     korean_name: str
@@ -23,6 +34,7 @@ class Product:
     catalog_id: str = ""
     recipe_url: str = ""
     recipe_summary: str = ""
+    releases: tuple[Release, ...] = ()
 
     @property
     def key(self) -> str:
@@ -30,6 +42,47 @@ class Product:
             return "id:" + self.catalog_id
         identity = [label_key(part) for part in (self.country, self.producer, self.name)]
         return "legacy:" + json.dumps(identity, ensure_ascii=False, separators=(",", ":"))
+
+
+def _validate_address(address: str, context: str) -> None:
+    url = urlsplit(address)
+    _ = url.port  # URL parsing checks an explicit port when this attribute is read.
+    if url.scheme not in ("http", "https") or not url.hostname or any(c.isspace() for c in address):
+        raise ValueError(f"{context}의 출처 주소를 확인해 주세요.")
+
+
+def _validate_day(value: str, context: str) -> None:
+    if date.fromisoformat(value).isoformat() != value:
+        raise ValueError(f"{context}의 날짜를 YYYY-MM-DD로 입력해 주세요.")
+
+
+def _read_releases(entries, number: int) -> tuple[Release, ...]:
+    if not isinstance(entries, list):
+        raise ValueError(f"제품 {number}번의 출시 이력은 배열이어야 합니다.")
+    releases = []
+    labels = set()
+    for index, entry in enumerate(entries, start=1):
+        context = f"제품 {number}번 출시 이력 {index}번"
+        keys = ("label", "event", "when", "details", "url", "checked_on")
+        if not isinstance(entry, dict) or not all(isinstance(entry.get(key), str) for key in keys):
+            raise ValueError(f"{context}의 필수 항목을 확인해 주세요.")
+        values = {key: entry[key].strip() for key in keys}
+        label = label_key(values["label"])
+        if not label or label in labels or not values["details"]:
+            raise ValueError(f"{context}의 출시판 표기와 설명을 확인해 주세요.")
+        if values["event"] not in ("출시", "생산 종료", "한정 재출시", "후속판 출시"):
+            raise ValueError(f"{context}의 이력 종류를 확인해 주세요.")
+        when = values["when"]
+        if when:
+            _validate_day(when + "-01-01" if re.fullmatch(r"[0-9]{4}", when) else when, context)
+        _validate_day(values["checked_on"], context)
+        _validate_address(values["url"], context)
+        identifiers = entry.get("identifiers")
+        if not isinstance(identifiers, list) or not all(isinstance(i, str) and i.strip() for i in identifiers):
+            raise ValueError(f"{context}의 식별 표기 목록을 확인해 주세요.")
+        releases.append(Release(**values, identifiers=tuple(i.strip() for i in identifiers)))
+        labels.add(label)
+    return tuple(releases)
 
 
 def load_catalog(path: Path | None = None) -> list[Product]:
@@ -60,19 +113,16 @@ def load_catalog(path: Path | None = None) -> list[Product]:
             raise ValueError(f"제품 {number}번의 레시피 주소와 요약을 함께 입력해 주세요.")
         for address in (values["url"], values["recipe_url"]):
             if address:
-                url = urlsplit(address)
-                # Accessing port validates a supplied port number.
-                _ = url.port
-                if url.scheme not in ("http", "https") or not url.hostname or any(c.isspace() for c in address):
-                    raise ValueError(f"제품 {number}번의 출처 주소를 확인해 주세요.")
-        if date.fromisoformat(values["checked_on"]).isoformat() != values["checked_on"]:
-            raise ValueError(f"제품 {number}번의 확인일을 YYYY-MM-DD로 입력해 주세요.")
+                _validate_address(address, f"제품 {number}번")
+        _validate_day(values["checked_on"], f"제품 {number}번")
         catalog_id = record.get("catalog_id", "")
         if "catalog_id" in record and (
             not isinstance(catalog_id, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", catalog_id)
         ):
             raise ValueError(f"제품 {number}번의 식별자는 영문 소문자와 숫자, 붙임표로 입력해 주세요.")
-        product = Product(**values, tags=tuple(tag.strip() for tag in tags), catalog_id=catalog_id)
+        releases = _read_releases(record.get("releases", []), number)
+        product = Product(**values, tags=tuple(tag.strip() for tag in tags), catalog_id=catalog_id,
+                          releases=releases)
         key = product.key
         if key in keys:
             raise ValueError(f"제품 {number}번의 식별자가 다른 제품과 중복됩니다.")
@@ -87,18 +137,46 @@ def catalog_key(text: str) -> str:
     return unicodedata.normalize("NFC", unaccented)
 
 
+def _release_search_text(text: str) -> str:
+    return re.sub(r"(?:\bbatch|배치)\s*#?\s*(\d+)(?![a-z0-9])", r"batch-\1", catalog_key(text))
+
+
+def _contains_term(text: str, term: str) -> bool:
+    if re.fullmatch(r"batch-\d+|#?\d+/\d{4}", term):
+        identifier = re.escape(term.lstrip("#"))
+        return re.search(r"(?<![a-z0-9])" + identifier + r"(?![a-z0-9])", text) is not None
+    return term in text
+
+
+def _match_product(product: Product, terms: list[str]) -> tuple[bool, tuple[Release, ...]]:
+    base = _release_search_text(" ".join((product.name, product.korean_name, product.producer,
+                                         product.country, product.category, product.evidence, *product.tags)))
+    remaining = [term for term in terms if not _contains_term(base, term)]
+    if not remaining:
+        return True, product.releases
+
+    matching = []
+    for release in product.releases:
+        event = "생산 종료 단종" if release.event == "생산 종료" else release.event
+        text = _release_search_text(" ".join((release.label, event, release.when, release.details, *release.identifiers)))
+        if all(_contains_term(text, term) for term in remaining):
+            matching.append(release)
+    return bool(matching), tuple(matching)
+
+
+def matching_releases(product: Product, query: str = "") -> tuple[Release, ...]:
+    return _match_product(product, _release_search_text(query).split())[1]
+
+
 def search_products(products: list[Product], query: str = "", country: str = "",
                     category: str = "") -> list[Product]:
-    terms = catalog_key(query).split()
+    terms = _release_search_text(query).split()
     matches = []
     for product in products:
         if (country and country != product.country) or (category and category != product.category):
             continue
-        searchable = catalog_key(" ".join((
-            product.name, product.korean_name, product.producer, product.country, product.category,
-            product.evidence, *product.tags,
-        )))
-        if all(term in searchable for term in terms):
+        found, _ = _match_product(product, terms)
+        if found:
             matches.append(product)
     return matches
 

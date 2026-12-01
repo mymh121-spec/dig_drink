@@ -8,11 +8,12 @@ from datetime import date
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from catalog import has_preference, load_catalog, match_preferences, search_products
+from catalog import has_preference, load_catalog, match_preferences, matching_releases, search_products
 from comparison_ui import show_comparison
 from demo import demo_notebook
 from notebook import PERCEPTION, PREFERENCE, Note, Notebook, Observation, local_database
 from recipe_ui import RecipeDialog
+from release_ui import show_release_history
 from retailer_ui import show_retailers
 from retailers import retailer_links
 
@@ -244,7 +245,7 @@ class CatalogDialog(tk.Toplevel):
         self.category = ttk.Combobox(filters, state="readonly", width=12,
                                      values=["전체 주종", *sorted({p.category for p in products})])
         for column, (label, control) in enumerate((
-            ("제품명, 생산자, 향미 검색", search), ("국가", self.country), ("주종", self.category),
+            ("제품명, 생산자, 향미, 배치·캐스크 검색", search), ("국가", self.country), ("주종", self.category),
         )):
             ttk.Label(filters, text=label).grid(row=0, column=column, sticky="w")
             control.grid(row=1, column=column, sticky="ew", padx=(0, 6))
@@ -285,8 +286,12 @@ class CatalogDialog(tk.Toplevel):
         results.add(names, weight=1)
         results.add(detail, weight=2)
         self.listing = tk.Listbox(names, width=22, exportselection=False)
-        self.retailers_button = ttk.Button(detail, text="국내 판매처", command=self.open_retailers)
-        self.retailers_button.pack(anchor="e", pady=(0, 4))
+        product_actions = ttk.Frame(detail)
+        product_actions.pack(fill="x", pady=(0, 4))
+        self.retailers_button = ttk.Button(product_actions, text="국내 판매처", command=self.open_retailers)
+        self.retailers_button.pack(side="right")
+        self.releases_button = ttk.Button(product_actions, text="출시 이력", command=self.open_releases)
+        self.releases_button.pack(side="right", padx=(0, 6))
         detail_body = ttk.Frame(detail)
         detail_body.pack(fill="both", expand=True)
         self.detail = tk.Text(detail_body, width=1, wrap="word", padx=8, pady=8, font=("맑은 고딕", 10))
@@ -350,6 +355,7 @@ class CatalogDialog(tk.Toplevel):
         self.interest_button.configure(state="normal" if selected else "disabled")
         self.recipe_button.configure(state="normal" if selected else "disabled")
         self.retailers_button.configure(state="normal" if selected else "disabled")
+        self.releases_button.configure(state="normal" if selected and self.matches[selected[0]].releases else "disabled")
         self.evidence_button.configure(state="normal" if selected and self.preference_matches else "disabled")
         self.detail.configure(state="normal")
         self.detail.delete("1.0", "end")
@@ -357,6 +363,17 @@ class CatalogDialog(tk.Toplevel):
             product = self.matches[selected[0]]
             self.detail.insert("end", product.name + "\n", "heading")
             self.detail.insert("end", f"{product.korean_name}\n{product.producer} · {product.country} · {product.category}\n\n")
+            if product.releases:
+                found = matching_releases(product, self.query.get())
+                if len(found) < len(product.releases):
+                    self.detail.insert("end", f"검색과 일치하는 출시 이력 {len(found)}건 (전체 {len(product.releases)}건)\n")
+                    if found:
+                        self.detail.insert("end", f"{found[0].label} · {found[0].event}\n")
+                else:
+                    self.detail.insert("end", f"확인한 출시 이력 {len(product.releases)}건\n")
+                self.detail.insert("end", "\n")
+            else:
+                self.detail.insert("end", "확인한 출시 이력 없음\n\n")
             if self.preference_matches:
                 row = self.preference_matches[selected[0]]
                 self.detail.insert("end", row.label + "\n", "heading")
@@ -410,6 +427,13 @@ class CatalogDialog(tk.Toplevel):
             self.status.set(f"국내 판매처 정보를 열지 못했습니다. {error}")
             return
         show_retailers(self, product, links)
+
+    def open_releases(self):
+        selected = self.listing.curselection()
+        if selected:
+            product = self.matches[selected[0]]
+            if product.releases:
+                show_release_history(self, product, matching_releases(product, self.query.get()))
 
     def save_interest(self):
         selected = self.listing.curselection()

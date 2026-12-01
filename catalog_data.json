@@ -72,5 +72,78 @@
     "tags": ["말린 살구", "dried apricot", "복숭아", "peach", "당밀", "molasses", "감귤", "시트러스", "citrus", "견과류", "nutty"],
     "url": "https://www.appletonestate.com/rums/signature/",
     "checked_on": "2026-12-01"
+  },
+  {
+    "catalog_id": "stone-ruination-ipa",
+    "name": "Stone Ruination IPA",
+    "korean_name": "스톤 루이네이션 IPA",
+    "producer": "Stone Brewing",
+    "country": "미국",
+    "category": "맥주",
+    "evidence": "스톤이 홉을 강조해 만든 미국 서부식 더블 IPA다. 양조사는 기존 배합과 후속 배합을 같은 루이네이션 계열로 소개한다.",
+    "tags": ["홉", "hops", "더블 IPA", "double IPA", "웨스트 코스트", "West Coast"],
+    "url": "https://www.stonebrewing.com/beer/special-releases/stone-ruination-ipa",
+    "checked_on": "2026-12-01",
+    "releases": [
+      {
+        "label": "Stone Ruination IPA 오리지널",
+        "event": "생산 종료",
+        "when": "2015",
+        "details": "양조사는 2015년에 후속판을 내면서 기존판을 단종한다고 밝혔다. 마지막 양조 날짜는 공지에 적지 않았다.",
+        "identifiers": ["Stone Ruination IPA"],
+        "url": "https://www.stonebrewing.com/blog/beer/2015/stone-ruination-double-ipa-20-bigger-bolder",
+        "checked_on": "2026-12-01"
+      },
+      {
+        "label": "Stone Ruination Double IPA 2.0",
+        "event": "후속판 출시",
+        "when": "2015-04-20",
+        "details": "양조사는 홉 배합을 바꾼 2.0의 도수를 8.5%로 소개하고 4월 20일부터 병과 생맥주로 공급한다고 안내했다.",
+        "identifiers": ["2.0", "Stone Ruination Double IPA 2.0"],
+        "url": "https://www.stonebrewing.com/blog/beer/2015/stone-ruination-double-ipa-20-bigger-bolder",
+        "checked_on": "2026-12-01"
+      },
+      {
+        "label": "Stone Ruination IPA 2024 한정판",
+        "event": "한정 재출시",
+        "when": "2024-01-29",
+        "details": "원래 스타일을 한정 기간 다시 선보인 판이다. 양조사가 표시한 출시일은 2024년 1월 29일이며 도수는 8.2%다.",
+        "identifiers": ["Stone Ruination IPA", "2024"],
+        "url": "https://www.stonebrewing.com/beer/special-releases/stone-ruination-ipa",
+        "checked_on": "2026-12-01"
+      }
+    ]
+  },
+  {
+    "catalog_id": "kilchoman-comraich",
+    "name": "Kilchoman Comraich",
+    "korean_name": "킬호만 콤라익",
+    "producer": "Kilchoman Distillery",
+    "country": "영국",
+    "category": "위스키",
+    "evidence": "킬호만이 지정한 콤라익 바를 위해 병입한 싱글 몰트 위스키 시리즈다. 증류소는 각 배치에 사용한 캐스크와 도수를 따로 공개한다.",
+    "tags": ["싱글 몰트", "single malt"],
+    "url": "https://www.kilchomandistillery.com/comraich/",
+    "checked_on": "2026-12-01",
+    "releases": [
+      {
+        "label": "Comraich Batch 1",
+        "event": "출시",
+        "when": "",
+        "details": "버번 배럴 146/2007, 265/2007과 올로로소 셰리 버트 419/2007에서 숙성한 원액을 합쳤다. 2017년 10월 14일에 55.5%로 병입했다. 자료에는 병입일만 명시돼 있다.",
+        "identifiers": ["Batch 1", "146/2007", "265/2007", "419/2007"],
+        "url": "https://www.kilchomandistillery.com/distillery-news/kilchoman-comraich-live-tasting/",
+        "checked_on": "2026-12-01"
+      },
+      {
+        "label": "Comraich Batch 2",
+        "event": "출시",
+        "when": "",
+        "details": "2011년 4월 21일에 채운 버번 배럴 세 개의 원액을 합쳤다. 증류소의 캐스크 번호 표기는 ‘206, 207 and 208/2011’이다. 2019년 3월 11일에 55.3%로 병입했으며 자료에는 출시일을 적지 않았다.",
+        "identifiers": ["Batch 2", "206, 207 and 208/2011"],
+        "url": "https://www.kilchomandistillery.com/distillery-news/kilchoman-comraich-live-tasting/",
+        "checked_on": "2026-12-01"
+      }
+    ]
   }
 ]
