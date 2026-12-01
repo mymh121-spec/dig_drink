@@ -2,6 +2,8 @@ import sqlite3
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from note_search_ui import NoteSearchPager
+
 
 class RecipeTastingsDialog(tk.Toplevel):
     def __init__(self, parent, notebook, version):
@@ -16,6 +18,7 @@ class RecipeTastingsDialog(tk.Toplevel):
         self.notebook = notebook
         self.version_key = (version.recipe_id, version.version)
         self.mode = tk.StringVar(self, "linked")
+        self.last_mode = None
         self.query = tk.StringVar(self)
         self.status = tk.StringVar(self)
         frame = ttk.Frame(self, padding=14)
@@ -30,7 +33,7 @@ class RecipeTastingsDialog(tk.Toplevel):
         ttk.Button(controls, text="다시 읽기", command=self.refresh).pack(side="right")
         self.search_bar = ttk.Frame(frame)
         self.search_bar.pack(fill="x", pady=(0, 4))
-        ttk.Label(self.search_bar, text="시음 기록 검색").pack(side="left", padx=(0, 6))
+        ttk.Label(self.search_bar, text="시음 기록과 향미 피드백 표현 검색").pack(side="left", padx=(0, 6))
         self.search_entry = ttk.Entry(self.search_bar, textvariable=self.query)
         self.search_entry.pack(side="left", fill="x", expand=True)
 
@@ -42,6 +45,7 @@ class RecipeTastingsDialog(tk.Toplevel):
         ttk.Label(frame, textvariable=self.status, wraplength=480).pack(side="bottom", anchor="w")
         self.list_frame = ttk.Frame(frame)
         self.list_frame.pack(fill="x")
+        self.pager = NoteSearchPager(frame, notebook, self.query, self.show_rows)
         self.listing = tk.Listbox(self.list_frame, height=5, exportselection=False)
         self.listing.bind("<<ListboxSelect>>", self.preview)
         preview_frame = ttk.Frame(frame)
@@ -52,45 +56,44 @@ class RecipeTastingsDialog(tk.Toplevel):
             widget.configure(yscrollcommand=scroll.set)
             scroll.pack(side="right", fill="y")
             widget.pack(fill="both", expand=True)
-        self.query.trace_add("write", self.search)
+        self.query.trace_add("write", self.queue_search)
         self.refresh()
         self.grab_set()
         self.listing.focus_set()
 
     def refresh(self, select_id=None):
         searching = self.mode.get() == "search"
+        changed_mode = self.mode.get() != self.last_mode
+        self.last_mode = self.mode.get()
+        self.pager.cancel()
         self.action.configure(text="선택한 기록 연결" if searching else "연결 해제")
         if searching:
             self.search_bar.pack(before=self.list_frame, fill="x", pady=(0, 4))
+            self.pager.pack(before=self.list_frame, fill="x", pady=(0, 4))
             self.search_entry.focus_set()
         else:
             self.search_bar.pack_forget()
+            self.pager.pack_forget()
         try:
             linked = self.notebook.recipe_tastings(*self.version_key)
         except (ValueError, sqlite3.Error) as error:
             self.linked_ids = None
-            self.show_rows([])
+            self.pager.clear("")
             self.status.set(f"연결한 기록을 읽지 못했습니다. {error}")
             return False
         self.linked_ids = {note_id for note_id, _ in linked}
         if searching:
-            self.search()
+            self.status.set("")
+            return self.pager.reload(reset=changed_mode)
         else:
             self.show_rows(linked, select_id)
             self.status.set(f"연결한 시음 기록 {len(linked)}건")
         return True
 
-    def search(self, *_):
-        if self.mode.get() != "search" or self.linked_ids is None:
-            return
-        try:
-            rows = self.notebook.search(self.query.get())
-        except (ValueError, sqlite3.Error) as error:
-            self.show_rows([])
-            self.status.set(f"시음 기록을 검색하지 못했습니다. {error}")
-            return
-        self.show_rows(rows)
-        self.status.set(f"검색 결과 {len(rows)}건" if rows else "검색 결과가 없습니다.")
+    def queue_search(self, *_):
+        if self.mode.get() == "search" and self.linked_ids is not None:
+            self.status.set("")
+            self.pager.query_changed()
 
     def show_rows(self, rows, select_id=None):
         self.rows = rows

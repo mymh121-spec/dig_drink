@@ -11,6 +11,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from catalog import has_preference, load_catalog, match_preferences, matching_releases, search_products
 from comparison_ui import show_comparison
 from demo import demo_notebook
+from note_search_ui import NoteSearchPager
 from notebook import PERCEPTION, PREFERENCE, Note, Notebook, Observation, local_database
 from recipe_ui import RecipeDialog
 from release_ui import show_release_history
@@ -91,10 +92,11 @@ def show_flavor_summary(root, rows, *, title="내 향미 경향"):
 
 
 class FeedbackDialog(tk.Toplevel):
-    def __init__(self, root, notebook, note_id, note, records):
+    def __init__(self, root, notebook, note_id, note, records, on_save=None):
         super().__init__(root)
         self.notebook = notebook
         self.note_id = note_id
+        self.on_save = on_save
         self.records = dict(records)
         self.title(f"{note.drink} · {note.tasted_on} · 향미 피드백")
         self.transient(root)
@@ -215,6 +217,8 @@ class FeedbackDialog(tk.Toplevel):
         self.update_choices()
         self.load(item_id)
         self.status.set("향미 피드백을 저장했습니다.")
+        if self.on_save is not None:
+            self.on_save()
 
     def close(self):
         if self.can_leave():
@@ -532,7 +536,6 @@ class App:
             "tasted_on", "drink", "edition", "conditions"
         )}
         self.query = tk.StringVar(root)
-        self.count = tk.StringVar(root)
         self.status = tk.StringVar(root)
         self.editor_title = tk.StringVar(root)
 
@@ -570,7 +573,7 @@ class App:
         editor.columnconfigure(0, weight=1)
         editor.rowconfigure(10, weight=1)
 
-        ttk.Label(library, text="기록 검색").grid(row=0, column=0, sticky="w")
+        ttk.Label(library, text="시음 기록 검색 · 메모, 배치, 향미 피드백 표현").grid(row=0, column=0, sticky="w")
         ttk.Entry(library, textvariable=self.query).grid(row=1, column=0, sticky="ew", pady=(4, 8))
         listing = ttk.Frame(library)
         listing.grid(row=2, column=0, sticky="nsew")
@@ -585,10 +588,11 @@ class App:
         self.tree.pack(fill="both", expand=True)
         self.tree.bind("<Double-1>", self.open_selected)
         self.tree.bind("<Return>", self.open_selected)
-        library_actions = ttk.Frame(library)
-        library_actions.grid(row=3, column=0, sticky="ew", pady=(8, 0))
-        ttk.Label(library_actions, textvariable=self.count).pack(side="left")
-        ttk.Button(library_actions, text="선택한 기록 열기", command=self.open_selected).pack(side="right")
+        self.pager = NoteSearchPager(library, notebook, self.query, self.display_results)
+        self.pager.grid(row=3, column=0, sticky="ew", pady=(6, 0))
+        self.count = self.pager.range
+        self.open_button = ttk.Button(library, text="선택한 기록 열기", command=self.open_selected)
+        self.open_button.grid(row=4, column=0, sticky="e", pady=(4, 0))
 
         ttk.Label(editor, textvariable=self.editor_title, font=("맑은 고딕", 14, "bold")).grid(
             row=0, column=0, columnspan=2, sticky="w", pady=(0, 6)
@@ -620,7 +624,7 @@ class App:
         ttk.Button(actions, text="저장", command=self.save).pack(side="left")
 
         ttk.Label(root, textvariable=self.status, padding=(18, 8)).pack(fill="x")
-        self.query.trace_add("write", self.refresh)
+        self.query.trace_add("write", self.pager.query_changed)
         self.refresh()
         self.load_note(None, Note(date.today().isoformat(), "", ""))
 
@@ -628,19 +632,18 @@ class App:
         return Note(**{name: field.get().strip() for name, field in self.fields.items()},
                     body=self.body.get("1.0", "end-1c").strip())
 
-    def refresh(self, *_):
-        try:
-            self.visible = dict(self.notebook.search(self.query.get()))
-        except sqlite3.Error as error:
-            self.status.set(f"기록을 읽지 못했습니다. {error}")
-            return
+    def refresh(self, *, reset=False):
+        self.pager.reload(reset=reset)
+
+    def display_results(self, rows):
+        self.visible = dict(rows)
         self.tree.delete(*self.tree.get_children())
         for note_id, note in self.visible.items():
             self.tree.insert("", "end", iid=str(note_id), text=note.drink, values=(note.tasted_on,))
         if self.open_id in self.visible:
             self.tree.selection_set(str(self.open_id))
             self.tree.see(str(self.open_id))
-        self.count.set(f"{len(self.visible)}건")
+        self.open_button.configure(state="normal" if rows else "disabled")
 
     def load_note(self, note_id: int | None, note: Note):
         self.open_id, self.open_note = note_id, note
@@ -671,12 +674,13 @@ class App:
         else:
             selection = self.tree.selection()
             item = selection[0] if selection else ""
-        if item and self.can_leave():
+        if item and int(item) in self.visible and self.can_leave():
             self.load_note(int(item), self.visible[int(item)])
             self.status.set("")
 
     def save(self):
         note = self.form_note()
+        created = self.open_id is None
         try:
             if self.pending_interest_id is None:
                 note_id = self.notebook.save(note, self.open_id)
@@ -687,7 +691,7 @@ class App:
             return
         self.load_note(note_id, note)
         self.status.set("시음 기록을 저장했습니다.")
-        self.refresh()
+        self.refresh(reset=created)
 
     def compare(self):
         if self.open_id is None:
@@ -711,7 +715,7 @@ class App:
         except (ValueError, sqlite3.Error) as error:
             self.status.set(f"향미 피드백을 읽지 못했습니다. {error}")
             return
-        FeedbackDialog(self.root, self.notebook, self.open_id, self.open_note, records)
+        FeedbackDialog(self.root, self.notebook, self.open_id, self.open_note, records, on_save=self.refresh)
 
     def flavor_summary(self):
         try:

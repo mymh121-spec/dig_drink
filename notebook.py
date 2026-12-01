@@ -227,11 +227,72 @@ def edition_relation(first: Note, second: Note) -> str:
     return "표기 동일" if first_label == second_label else "표기 다름"
 
 
+def _install_note_search(db: sqlite3.Connection) -> None:
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='note_search'").fetchone():
+        return
+    # NULL marks a document for rebuilding. Older clients can still write without Python SQL functions.
+    db.execute("CREATE TABLE note_search (note_id INTEGER PRIMARY KEY, normalized TEXT)")
+    db.execute("CREATE INDEX note_search_pending ON note_search(note_id) WHERE normalized IS NULL")
+    db.execute("CREATE INDEX notes_by_date ON notes(tasted_on DESC, id DESC)")
+    db.execute("INSERT INTO note_search(note_id) SELECT id FROM notes")
+    db.execute("""
+        CREATE TRIGGER note_search_insert AFTER INSERT ON notes BEGIN
+            INSERT OR REPLACE INTO note_search(note_id) VALUES (NEW.id);
+        END
+    """)
+    db.execute("""
+        CREATE TRIGGER note_search_edit AFTER UPDATE OF id, tasted_on, drink, body, edition, conditions ON notes BEGIN
+            DELETE FROM note_search WHERE note_id=OLD.id AND OLD.id<>NEW.id;
+            INSERT OR REPLACE INTO note_search(note_id) VALUES (NEW.id);
+        END
+    """)
+    db.execute("""
+        CREATE TRIGGER note_search_delete AFTER DELETE ON notes BEGIN
+            DELETE FROM note_search WHERE note_id=OLD.id;
+        END
+    """)
+    db.execute("""
+        CREATE TRIGGER note_search_add_descriptor AFTER INSERT ON observations BEGIN
+            UPDATE note_search SET normalized=NULL WHERE note_id=NEW.note_id;
+        END
+    """)
+    db.execute("""
+        CREATE TRIGGER note_search_edit_descriptor AFTER UPDATE OF descriptor, note_id ON observations BEGIN
+            UPDATE note_search SET normalized=NULL WHERE note_id IN (OLD.note_id, NEW.note_id);
+        END
+    """)
+    db.execute("""
+        CREATE TRIGGER note_search_delete_descriptor AFTER DELETE ON observations BEGIN
+            UPDATE note_search SET normalized=NULL WHERE note_id=OLD.note_id;
+        END
+    """)
+
+
+def _refresh_note_search(db: sqlite3.Connection) -> None:
+    db.execute("BEGIN")
+    if not db.execute("SELECT 1 FROM note_search WHERE normalized IS NULL LIMIT 1").fetchone():
+        return
+    # Recheck pending rows under a writer lock. The final SELECT then uses the same snapshot.
+    db.rollback()
+    db.execute("BEGIN IMMEDIATE")
+    db.create_function("search_key", 1, search_key, deterministic=True)
+    db.execute("""
+        UPDATE note_search SET normalized=(
+            SELECT search_key(n.tasted_on || ' ' || n.drink || ' ' || n.body || ' ' ||
+                              n.edition || ' ' || n.conditions || ' ' ||
+                              COALESCE((SELECT group_concat(o.descriptor, ' ') FROM observations o
+                                        WHERE o.note_id=n.id), ''))
+            FROM notes n WHERE n.id=note_search.note_id
+        ) WHERE normalized IS NULL
+    """)
+
+
 class Notebook:
     def __init__(self, path: Path):
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute("""
                 CREATE TABLE IF NOT EXISTS notes (
                     id INTEGER PRIMARY KEY,
@@ -292,6 +353,7 @@ class Notebook:
                 )
             """)
             db.execute("CREATE INDEX IF NOT EXISTS tastings_by_recipe_version ON recipe_tastings(recipe_id, version)")
+            _install_note_search(db)
 
     def create_recipe(self, product: "Product", draft: RecipeDraft) -> RecipeVersion:
         draft.validate()
@@ -447,19 +509,26 @@ class Notebook:
                 raise ValueError("수정할 기록을 찾을 수 없습니다.")
             return note_id
 
-    def search(self, query: str = "") -> list[tuple[int, Note]]:
-        terms = search_key(query).split()
-        with closing(sqlite3.connect(self.path)) as db:
-            rows = db.execute(
-                "SELECT id, tasted_on, drink, body, edition, conditions "
-                "FROM notes ORDER BY tasted_on DESC, id DESC"
-            ).fetchall()
-        matches = []
-        for note_id, *values in rows:
-            searchable = search_key(" ".join(values))
-            if all(term in searchable for term in terms):
-                matches.append((note_id, Note(*values)))
-        return matches
+    def search(self, query: str = "", *, limit: int | None = None, offset: int = 0) -> list[tuple[int, Note]]:
+        if offset < 0 or (limit is not None and limit < 0):
+            raise ValueError("검색 범위에는 0 이상의 수를 입력해 주세요.")
+        if limit == 0:
+            return []
+        terms = sorted(set(search_key(query).split()), key=len, reverse=True)
+        sql = "SELECT n.id, n.tasted_on, n.drink, n.body, n.edition, n.conditions FROM notes n "
+        params = []
+        with closing(sqlite3.connect(self.path)) as db, db:
+            if terms:
+                _refresh_note_search(db)
+                sql += "JOIN note_search s ON s.note_id=n.id WHERE instr(s.normalized, ?) > 0 "
+                params.append(terms[0])
+                if len(terms) > 1:
+                    remaining = terms[1:]
+                    db.create_function("has_terms", 1, lambda value: all(term in value for term in remaining))
+                    sql += "AND has_terms(s.normalized) "
+            sql += "ORDER BY n.tasted_on DESC, n.id DESC LIMIT ? OFFSET ?"
+            params.extend((-1 if limit is None else limit, offset))
+            return [(note_id, Note(*values)) for note_id, *values in db.execute(sql, params)]
 
     def other_tastings(self, note_id: int, drink: str) -> list[tuple[int, Note]]:
         with closing(sqlite3.connect(self.path)) as db:
