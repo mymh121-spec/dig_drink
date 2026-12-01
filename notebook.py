@@ -116,6 +116,11 @@ def _require_tasting_note(db: sqlite3.Connection, note_id: int) -> None:
         raise ValueError("시음 기록을 찾을 수 없습니다.")
 
 
+def _require_interest(db: sqlite3.Connection, interest_id: int) -> None:
+    if not db.execute("SELECT 1 FROM interests WHERE id=?", (interest_id,)).fetchone():
+        raise ValueError("관심 목록에서 제품을 찾을 수 없습니다.")
+
+
 @dataclass(frozen=True)
 class Observation:
     descriptor: str
@@ -476,8 +481,7 @@ class Notebook:
 
     def interest_tastings(self, interest_id: int) -> list[tuple[int, Note]]:
         with closing(sqlite3.connect(self.path)) as db:
-            if not db.execute("SELECT 1 FROM interests WHERE id=?", (interest_id,)).fetchone():
-                raise ValueError("관심 목록에서 제품을 찾을 수 없습니다.")
+            _require_interest(db, interest_id)
             rows = db.execute(
                 "SELECT n.id, n.tasted_on, n.drink, n.body, n.edition, n.conditions "
                 "FROM interest_tastings t JOIN notes n ON t.note_id=n.id "
@@ -486,10 +490,37 @@ class Notebook:
             )
             return [(note_id, Note(*values)) for note_id, *values in rows]
 
+    def link_interest_tasting(self, interest_id: int, note_id: int) -> bool:
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("PRAGMA foreign_keys = ON")
+            db.execute("BEGIN IMMEDIATE")
+            _require_interest(db, interest_id)
+            _require_tasting_note(db, note_id)
+            linked = db.execute(
+                "SELECT i.id, i.korean_name, i.name FROM interest_tastings t "
+                "JOIN interests i ON i.id=t.interest_id WHERE t.note_id=?", (note_id,),
+            ).fetchone()
+            if linked:
+                if linked[0] == interest_id:
+                    return False
+                raise ValueError(f"이미 {linked[1] or linked[2]} (관심 기록 {linked[0]})에 연결한 시음입니다. "
+                                 "해당 제품에서 연결을 해제한 뒤 다시 선택해 주세요.")
+            db.execute("INSERT INTO interest_tastings(note_id, interest_id) VALUES (?, ?)", (note_id, interest_id))
+            return True
+
+    def unlink_interest_tasting(self, interest_id: int, note_id: int) -> bool:
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            _require_interest(db, interest_id)
+            _require_tasting_note(db, note_id)
+            deleted = db.execute("DELETE FROM interest_tastings WHERE interest_id=? AND note_id=?",
+                                 (interest_id, note_id))
+            return deleted.rowcount == 1
+
     def save(self, note: Note, note_id: int | None = None, *, interest_id: int | None = None) -> int:
         note.validate()
         if note_id is not None and interest_id is not None:
-            raise ValueError("관심 제품 연결은 새 시음 기록을 저장할 때 선택해 주세요.")
+            raise ValueError("저장된 기록을 연결하려면 관심 목록에서 ‘기존 시음 연결’을 선택해 주세요.")
         values = (note.tasted_on, note.drink, note.body, note.edition, note.conditions)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("PRAGMA foreign_keys = ON")

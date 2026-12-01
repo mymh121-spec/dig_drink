@@ -1,4 +1,5 @@
 import argparse
+import re
 import sqlite3
 import sys
 import tkinter as tk
@@ -11,9 +12,11 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from catalog import has_preference, load_catalog, match_preferences, matching_releases, search_products
 from comparison_ui import show_comparison
 from demo import demo_notebook
+from drink_request import named_choices, recommend, selection_index
 from flavor_conditions_ui import render_tasting_evidence, show_flavor_conditions
 from note_search_ui import NoteSearchPager
 from notebook import PERCEPTION, PREFERENCE, Note, Notebook, Observation, label_key, local_database
+from recipe_tasting_ui import InterestTastingsDialog
 from recipe_ui import RecipeDialog
 from release_ui import show_release_history
 from retailer_ui import show_retailers
@@ -297,7 +300,7 @@ class FeedbackDialog(tk.Toplevel):
 
 
 class CatalogDialog(tk.Toplevel):
-    def __init__(self, root, products, favorites, notebook):
+    def __init__(self, root, products, favorites, notebook, *, initial_request=None):
         super().__init__(root)
         self.title("해외 술 탐색")
         self.transient(root)
@@ -306,6 +309,7 @@ class CatalogDialog(tk.Toplevel):
         self.bind("<Escape>", lambda event: self.destroy())
         self.products = products
         self.notebook = notebook
+        self.conversational = initial_request is not None
         self.preference_mode = tk.BooleanVar(self, False)
         self.summaries = []
         frame = ttk.Frame(self, padding=14)
@@ -344,6 +348,18 @@ class CatalogDialog(tk.Toplevel):
 
             picker.bind("<<ComboboxSelected>>", use_favorite)
 
+        if self.conversational:
+            filters.pack_forget()
+            shortcuts.pack_forget()
+            self.title("문장으로 술 찾기")
+            self.request_text = tk.StringVar(self)
+            self.reply = tk.StringVar(self)
+            ttk.Label(frame, text="찾을 술이나 결과에서 고를 제품을 적고 Enter를 누르세요.").pack(anchor="w")
+            self.request_entry = ttk.Entry(frame, textvariable=self.request_text)
+            self.request_entry.pack(fill="x", pady=(4, 0))
+            self.request_entry.bind("<Return>", self.send_request)
+            ttk.Label(frame, textvariable=self.reply, wraplength=600).pack(anchor="w", pady=(6, 0))
+
         actions = ttk.Frame(frame)
         actions.pack(side="bottom", fill="x", pady=(8, 0))
         self.status = tk.StringVar(self)
@@ -377,9 +393,116 @@ class CatalogDialog(tk.Toplevel):
             scroll.pack(side="right", fill="y")
             widget.pack(fill="both", expand=True)
         self.listing.bind("<<ListboxSelect>>", self.render)
-        self.query.trace_add("write", self.refresh)
-        self.reset()
-        search.focus_set()
+        if self.conversational:
+            self.matches = []
+            self.preference_matches = []
+            self.submit_request(initial_request)
+            self.request_entry.focus_set()
+        else:
+            self.query.trace_add("write", self.refresh)
+            self.reset()
+            search.focus_set()
+
+    def send_request(self, event=None):
+        self.submit_request(self.request_text.get())
+        return "break"
+
+    def select_candidate(self, index):
+        self.listing.selection_clear(0, "end")
+        if not 0 <= index < len(self.matches):
+            self.render()
+            self.reply.set(f"현재 후보는 {len(self.matches)}개입니다. 목록에 있는 번호나 제품명을 알려 주세요.")
+            return False
+        self.listing.selection_set(index)
+        self.listing.see(index)
+        self.render()
+        return True
+
+    def submit_request(self, text):
+        text = text.strip()
+        self.request_text.set("")
+        if not text:
+            return
+        command = re.sub(r"[\s.!?]+", "", text)
+        index = selection_index(text)
+        named = named_choices(self.matches, text) if index is None else ()
+        if len(named) == 1:
+            index = named[0]
+        if index is not None:
+            if self.select_candidate(index):
+                self.reply.set(f"{index + 1}번 {self.matches[index].korean_name}을 열었습니다.")
+            return
+
+        save = re.fullmatch(r"(.*?)관심목록에?(?:담아|넣어|추가해|저장해)(?:줘요?|주세요)?", command)
+        if save:
+            target = re.sub(r"[을를]$", "", save[1])
+            if target and target not in ("이술", "그술", "이제품", "그제품", "이거", "그거", "이걸", "그걸"):
+                position = selection_index(target)
+                if position is None:
+                    names = named_choices(self.matches, target + "보여줘")
+                    if len(names) != 1:
+                        self.listing.selection_clear(0, "end")
+                        self.render()
+                        self.reply.set("담을 제품을 하나로 정할 수 없습니다. 현재 후보의 번호를 알려 주세요.")
+                        return
+                    position = names[0]
+                if not self.select_candidate(position):
+                    return
+            selected = self.listing.curselection()
+            if not selected:
+                self.reply.set("담을 술을 먼저 골라 주세요. 예를 들어 ‘두 번째 술 보여줘’라고 입력하세요.")
+                return
+            product = self.matches[selected[0]]
+            try:
+                _, created = self.notebook.save_interest(product)
+            except (ValueError, sqlite3.Error) as error:
+                self.reply.set(f"관심 목록에 저장하지 못했습니다. {error}")
+            else:
+                self.reply.set(f"{product.korean_name} · " + ("관심 목록에 담았습니다." if created else "이미 관심 목록에 있습니다."))
+            return
+
+        if command in ("왜추천했어", "왜추천했어요", "추천근거보여줘", "내시음근거보여줘"):
+            if not self.listing.curselection():
+                self.reply.set("근거를 볼 제품의 번호나 제품명을 먼저 알려 주세요.")
+            elif self.preference_matches:
+                self.open_evidence()
+                self.reply.set("제품 향미와 연결된 내 시음 기록을 열었습니다.")
+            else:
+                self.render()
+                self.reply.set("요청한 조건과 일치한 제품입니다. 아래에서 생산자 설명과 출처를 확인할 수 있습니다.")
+            return
+
+        prefix = re.match(r"^(?:그|이)\s*중(?:에서|에)?\s*", text)
+        pool = self.matches if prefix else self.products
+        query = text[prefix.end():] if prefix else text
+        self.preference_matches = []
+        if named:
+            self.matches = [self.matches[i] for i in named]
+            message = "이 이름으로 시작하는 제품이 여럿입니다. 번호로 골라 주세요."
+        elif re.fullmatch(r"내(?:취향(?:에?맞는|대로|으로)|가좋아(?:할(?:만한)?|하는))(?:술|제품)?(?:을|를)?"
+                          r"(?:(?:찾아|추천해|보여|골라)(?:줘요?|주세요)?)?", command):
+            try:
+                ranked = match_preferences(self.products, self.notebook.flavor_summary())
+                self.preference_matches = [item for item in ranked if item.label == "좋았던 표현 일치"]
+            except sqlite3.Error as error:
+                message = f"시음 피드백을 읽지 못했습니다. {error}"
+            else:
+                message = ("내가 좋았다고 기록한 향미와 생산자 설명이 일치합니다." if self.preference_matches
+                           else "좋았다고 기록한 향미만 일치하는 제품이 아직 없습니다.")
+            self.matches = [item.product for item in self.preference_matches]
+        else:
+            result = recommend(pool, query)
+            self.matches = list(result.products)
+            message = result.message
+
+        self.listing.delete(0, "end")
+        for index, product in enumerate(self.matches, start=1):
+            self.listing.insert("end", f"{index}. {product.korean_name} · {product.country} {product.category}")
+        if len(self.matches) == 1:
+            self.listing.selection_set(0)
+        self.reply.set(f"“{text}”\n{message}")
+        self.status.set(f"후보 {len(self.matches)}개")
+        self.render()
 
     def reset(self):
         self.country.current(0)
@@ -467,6 +590,9 @@ class CatalogDialog(tk.Toplevel):
                 self.detail.insert("end", ", ".join(other_tags))
             self.detail.insert("end", "\n\n출처\n", "heading")
             self.detail.insert("end", f"{product.url}\n확인일   {product.checked_on}")
+        elif self.conversational:
+            if self.matches:
+                self.detail.insert("end", "‘두 번째 술 보여줘’처럼 번호나 제품명을 입력하면 생산자 설명과 출처가 열립니다.")
         elif self.preference_mode.get():
             if self.summaries:
                 self.detail.insert("end", "현재 검색 조건에서 생산자가 밝힌 향미와 내 선호 표현이 일치하는 제품을 찾지 못했습니다.")
@@ -542,12 +668,22 @@ def show_interests(root, notebook, interests, start_tasting):
     window = tk.Toplevel(root)
     window.title("관심 목록")
     window.transient(root)
-    window.bind("<Escape>", lambda event: window.destroy())
+
+    def close():
+        child = window.grab_current()
+        if child is not None and child.winfo_toplevel().master is window:
+            child.winfo_toplevel().lift()
+            child.focus_set()
+            return
+        window.destroy()
+
+    window.protocol("WM_DELETE_WINDOW", close)
+    window.bind("<Escape>", lambda event: close())
     frame = ttk.Frame(window, padding=14)
     frame.pack(fill="both", expand=True)
     actions = ttk.Frame(frame)
     actions.pack(side="bottom", fill="x", pady=(10, 0))
-    ttk.Button(actions, text="닫기", command=window.destroy).pack(side="right")
+    ttk.Button(actions, text="닫기", command=close).pack(side="right")
     if not interests:
         ttk.Label(frame, text="아직 관심 제품이 없습니다.\n‘해외 술 탐색’에서 제품을 골라 ‘마셔보고 싶다’를 누르세요.").pack()
         return
@@ -593,7 +729,11 @@ def show_interests(root, notebook, interests, start_tasting):
         if start_tasting(interests[selector.current()]):
             window.destroy()
 
+    def link_tasting():
+        InterestTastingsDialog(window, notebook, interests[selector.current()], on_update=render)
+
     ttk.Button(actions, text="시음 기록 쓰기", command=write_tasting).pack(side="right", padx=(0, 6))
+    ttk.Button(actions, text="기존 시음 연결", command=link_tasting).pack(side="right", padx=(0, 6))
     selector.current(0)
     selector.bind("<<ComboboxSelected>>", render)
     render()
@@ -614,6 +754,8 @@ class App:
         self.query = tk.StringVar(root)
         self.status = tk.StringVar(root)
         self.editor_title = tk.StringVar(root)
+        self.request_text = tk.StringVar(root)
+        self.request_window = None
 
         root.title("dig_drink · 시연 모드" if demo else "dig_drink · 시음 기록")
         root.geometry("1020x680")
@@ -637,6 +779,14 @@ class App:
         if demo:
             ttk.Label(root, text="시연 모드 · 가상 기록을 사용합니다. 창을 닫으면 이번 변경은 사라집니다.",
                       padding=(18, 0, 18, 8)).pack(fill="x")
+
+        request = ttk.Frame(root, padding=(18, 0, 18, 10))
+        request.pack(fill="x")
+        ttk.Label(request, text="어떤 술을 찾으세요?    ‘솔향 나는 미국 맥주 찾아줘’처럼 적고 Enter를 누르세요.").pack(anchor="w")
+        self.request_entry = ttk.Entry(request, textvariable=self.request_text)
+        self.request_entry.pack(fill="x", pady=(3, 0))
+        self.request_entry.bind("<Return>", self.ask_for_drink)
+        self.request_entry.focus_set()
 
         panes = ttk.Panedwindow(root, orient="horizontal")
         panes.pack(fill="both", expand=True, padx=18)
@@ -809,6 +959,24 @@ class App:
             self.status.set(f"향미 경향을 읽지 못했습니다. {error}")
             return
         show_flavor_summary(self.root, rows)
+
+    def ask_for_drink(self, event=None):
+        text = self.request_text.get().strip()
+        if not text:
+            return "break"
+        if self.request_window is not None and self.request_window.winfo_exists():
+            self.request_window.submit_request(text)
+        else:
+            try:
+                products = load_catalog()
+            except (OSError, ValueError) as error:
+                self.status.set(f"제품 자료를 열지 못했습니다. {error}")
+                return "break"
+            self.request_window = CatalogDialog(self.root, products, (), self.notebook, initial_request=text)
+        self.request_text.set("")
+        self.request_window.lift()
+        self.request_window.request_entry.focus_set()
+        return "break"
 
     def open_catalog(self):
         try:

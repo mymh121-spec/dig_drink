@@ -29,6 +29,7 @@ def demo_notebook() -> Iterator[Notebook]:
             "2026-05-02", product.korean_name, "첫 모금을 마신 뒤, 잔을 잠시 두고 향을 다시 맡았다.",
             conditions="식사 전, 작은 잔",
         ), interest_id=interest_id)
+        book.import_markdown(f"## 2026년 3월 15일 · {product.name}\n\n잔에 따른 직후와 조금 뒤의 향을 비교했다.")
         first = book.create_recipe(product, RecipeDraft(
             "가상 물결 에일", "잔을 들었을 때 감귤 향이 먼저 나면 좋겠다.",
             "공개 배합을 참고한 첫 배치에서 감귤 향과 솔향을 따로 기록한다.",

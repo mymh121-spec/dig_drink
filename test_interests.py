@@ -1,13 +1,15 @@
 import sqlite3
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
+from threading import Barrier
 
 from catalog import Product
-from notebook import Note, Notebook
+from notebook import Note, Notebook, Observation, RecipeDraft
 
 
 class InterestTests(unittest.TestCase):
@@ -110,6 +112,78 @@ class InterestTests(unittest.TestCase):
         linked = replace(note, tasted_on="2026-11")
         linked_id = notebook.save(linked, interest_id=interest_id)
         self.assertEqual(Notebook(legacy).interest_tastings(interest_id), [(linked_id, linked)])
+
+    def test_correcting_imported_tasting_link_preserves_source_and_recipe_history(self):
+        sibling = replace(self.product, catalog_id="other-river", url="https://example.org/other-river")
+        first_id, _ = self.notebook.save_interest(self.product, "첫 제품의 이유")
+        second_id, _ = self.notebook.save_interest(sibling, "다른 제품의 이유")
+        markdown = f"## 2026년 8월 · {self.product.korean_name}\n\n처음 마신 인상"
+        self.assertEqual(self.notebook.import_markdown(markdown), (1, 0))
+        [(note_id, original)] = self.notebook.search()
+        edited = replace(original, body="다시 살펴본 원문", edition="라벨 배치 #5", conditions="실온")
+        self.notebook.save(edited, note_id)
+        self.assertTrue(self.notebook.link_interest_tasting(first_id, note_id))
+        self.assertFalse(self.notebook.link_interest_tasting(first_id, note_id))
+        observation = Observation("솔잎", "느꼈음", "좋았음", "예전에 참고했던 문장", self.product.url)
+        observation_id = self.notebook.save_observation(note_id, observation)
+        recipe = self.notebook.create_recipe(self.product, RecipeDraft("가상 배치", goal="솔잎 향"))
+        self.notebook.link_recipe_tasting(recipe.recipe_id, 1, note_id)
+
+        with self.assertRaises(ValueError):
+            self.notebook.link_interest_tasting(second_id, note_id)
+        self.assertFalse(self.notebook.unlink_interest_tasting(second_id, note_id))
+        self.assertEqual(self.notebook.tasting_feedback(note_id)[1], self.product.key)
+        self.assertTrue(self.notebook.unlink_interest_tasting(first_id, note_id))
+        self.assertFalse(self.notebook.unlink_interest_tasting(first_id, note_id))
+        self.assertIsNone(self.notebook.tasting_feedback(note_id)[1])
+        self.assertTrue(self.notebook.link_interest_tasting(second_id, note_id))
+
+        reopened = Notebook(self.path)
+        self.assertEqual(reopened.import_markdown(markdown), (0, 1))
+        self.assertEqual(reopened.search(), [(note_id, edited)])
+        self.assertEqual(reopened.tasting_feedback(note_id), ([(observation_id, observation)], sibling.key))
+        self.assertEqual(reopened.recipe_tastings(recipe.recipe_id, 1), [(note_id, edited)])
+        self.assertEqual(reopened.recipe_versions(recipe.recipe_id), [recipe])
+        self.assertEqual(reopened.interest_tastings(first_id), [])
+        self.assertEqual(reopened.interest_tastings(second_id), [(note_id, edited)])
+        self.assertEqual({item.id: item.tasting_count for item in reopened.interests()},
+                         {first_id: 0, second_id: 1})
+
+    def test_invalid_ids_leave_the_existing_link_untouched(self):
+        interest_id, _ = self.notebook.save_interest(self.product)
+        note = Note("2026-08", "가상 진", "허브 향")
+        note_id = self.notebook.save(note, interest_id=interest_id)
+        for action in (self.notebook.link_interest_tasting, self.notebook.unlink_interest_tasting):
+            for args in ((interest_id + 100, note_id), (interest_id, note_id + 100)):
+                with self.subTest(action=action.__name__, args=args), self.assertRaises(ValueError):
+                    action(*args)
+        self.assertEqual(self.notebook.interest_tastings(interest_id), [(note_id, note)])
+
+    def test_concurrent_equal_and_conflicting_requests_link_exactly_once(self):
+        first_id, _ = self.notebook.save_interest(self.product)
+        sibling = replace(self.product, catalog_id="other-river")
+        second_id, _ = self.notebook.save_interest(sibling)
+        peers = [Notebook(self.path), Notebook(self.path)]
+        for target_ids, loser_result in (((first_id, first_id), False), ((first_id, second_id), "conflict")):
+            with self.subTest(target_ids=target_ids):
+                note_id = self.notebook.save(Note("2026-08", self.product.korean_name, "감귤 향"))
+                ready = Barrier(2)
+
+                def attach(peer, interest_id):
+                    ready.wait(timeout=10)
+                    try:
+                        return peer.link_interest_tasting(interest_id, note_id)
+                    except ValueError:
+                        return "conflict"
+
+                with ThreadPoolExecutor(max_workers=2) as executor:
+                    futures = [executor.submit(attach, peer, target_id)
+                               for peer, target_id in zip(peers, target_ids)]
+                    results = [future.result(timeout=15) for future in futures]
+                self.assertCountEqual(results, [True, loser_result])
+                winning_interest = target_ids[results.index(True)]
+                self.assertEqual(self.notebook.tasting_feedback(note_id)[1],
+                                 self.product.key if winning_interest == first_id else sibling.key)
 
 
 if __name__ == "__main__":
