@@ -110,6 +110,22 @@ GitHub에는 프로그램 코드·문서와 시연을 위해 별도로 작성한
 
 시연에서는 위 가상 럼의 두 출시판, 연도를 모르는 메모, 단종 후 한 매장에 남은 병을 예시로 사용한다. 대안을 선택해도 원래 메모가 그대로 조회되고, 새 판의 가격과 후기가 옛 판에 섞이지 않는지 확인한다.
 
+### 출처로 대조한 실제 출시판
+
+아래는 2026-12-01에 확인한 공개 문서 사례다. 같은 이름이나 같은 시리즈의 두 판을 나란히 적고, 각 자료에서 읽을 수 있는 차이를 기록했다.
+
+| 제품·시리즈 | 판별에 쓸 수 있는 실제 차이 | 확인 자료 |
+| --- | --- | --- |
+| Stone Ruination IPA · 미국 맥주 | 양조사는 2015년 기존 IPA의 단종과 후속 Double IPA 2.0 출시를 설명했다. 원래 스타일로 돌아온 한정판 페이지에는 2024-01-29 출시, 8.2%로 표기돼 있다. 기존판 종료·후속판·한정 재출시를 각각 이력으로 남길 수 있다. | [양조사 단종·후속판 공지](https://www.stonebrewing.com/blog/beer/2015/stone-ruination-double-ipa-20-bigger-bolder) · [한정 재출시](https://www.stonebrewing.com/beer/special-releases/stone-ruination-ipa) |
+| Magnum Hampden LROK · 자메이카 럼 | Velier가 2010년 증류·13년 숙성과 2016년 증류·9년 숙성을 각각 명시한다. 같은 증류소·마크·시리즈 안에서도 증류 빈티지와 숙성 연수를 대조할 수 있다. | [2010 증류판](https://www.velier.it/en/pure-single-rum/7495-magnum-hampden-lrok-13-yo-2010.html) · [2016 증류판](https://www.velier.it/en/pure-single-rum/8498-magnum-hampden-lrok-9-yo-2016.html) |
+| Kilchoman Comraich · 스코틀랜드 위스키 | Batch 1은 버번 캐스크 `146/2007`·`265/2007`와 셰리 캐스크 `419/2007`, 2017-10-14 병입, 55.5%다. Batch 2는 2011년에 채운 버번 캐스크 세 개(원문 번호 `206, 207 and 208/2011`), 2019-03-11 병입, 55.3%다. 한 출시판에 여러 캐스크 번호와 종류가 연결되는 사례다. | [증류소 배치별 명세](https://www.kilchomandistillery.com/distillery-news/kilchoman-comraich-live-tasting/) |
+| Goose Island Bourbon County Brand Original Stout · 미국 맥주 | 양조사는 2023년판에 14.1%와 14.6% 두 도수를, 2024년판에 14.7%를 기재한다. 2023년판을 마셨다는 기록만 있으면 해당 병의 도수는 라벨 확인 전까지 미정으로 둔다. | [2023년판](https://www.gooseisland.com/beers/2023-bourbon-county-brand-stout) · [2024년판](https://www.gooseisland.com/beers/2024-bourbon-county-brand-original-stout) |
+| Monkey 47 Distiller’s Cut · 독일 진 | 매년 달라지는 48번째 원료가 2023년판은 메이플 시럽, 2024년판은 케이퍼다. 제품명의 연도를 에디션 연도로 저장하면 특정 원료를 좋아한 시음 메모를 해당 판에 연결할 수 있다. | [2023년판](https://monkey47.com/opus-magnum/monkey-47-distiller-s-cut-2023) · [2024년판](https://monkey47.com/opus-magnum/monkey-47-distiller-s-cut-2024) |
+
+**병에 적힌 번호로 찾을 때**는 병입사 발매 명세와 출시판별 데이터베이스를 함께 활용한다. La Maison du Whisky가 출시한 Neisson ARTIST #16은 2014 빈티지·11년 숙성·51%이며 코냑 캐스크 번호는 `210`이다. `#16`은 시리즈 회차다. Whiskybase에서도 Classic of Islay의 2014년 병입판은 `WB226491`·캐스크 `532`, 2015년 병입판은 `WB67283`·캐스크 `2801`로 찾을 수 있다. 커뮤니티 입력값은 후보 검색에 쓰고 병 라벨이나 병입사 명세와 대조한 항목에 확인 표시를 붙인다. [Neisson 병입 명세](https://www.whisky.fr/en/neisson-11-ans-2014-ex-cognac-artist-16.html) · [Whiskybase 2014 병입판](https://www.whiskybase.com/whiskies/whisky/226491/classic-of-islay-vintage-2014-jw) · [2015 병입판](https://www.whiskybase.com/whiskies/whisky/67283/classic-of-islay-vintage-2015-jw?language=en)
+
+**종료 기록**에는 누가 무엇의 종료를 확인했는지도 적는다. 예를 들어 유통사 Altamar Brands는 Foursquare Exceptional Cask Selection Mark XXI ‘2010’의 출시가 종료됐으며 소매점에는 남아 있을 수 있다고 안내한다. 이를 해당 판의 유통사 발매 종료로 기록하고, 시리즈 전체의 생산 상태와 개별 점포 재고는 각각의 근거를 따른다. 위 링크는 사람이 조회한 문서이며 API 제공 여부와 일괄 수집 권한은 별도 확인 대상이다. [Altamar 발매 아카이브](https://altamarbrands.com/brands/foursquare-rum-distillery/)
+
 ### 구현 순서
 
 1. 개인용은 빈 로컬 SQLite 파일로, 시연용은 가상 예시를 채운 별도 파일로 시작한다. Streamlit에서 선택한 노트의 관심 목록과 시음 기록을 연결한다.
