@@ -11,6 +11,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from catalog import has_preference, load_catalog, match_preferences, matching_releases, search_products
 from comparison_ui import show_comparison
 from demo import demo_notebook
+from flavor_conditions_ui import render_tasting_evidence, show_flavor_conditions
 from note_search_ui import NoteSearchPager
 from notebook import PERCEPTION, PREFERENCE, Note, Notebook, Observation, local_database
 from recipe_ui import RecipeDialog
@@ -39,6 +40,8 @@ def show_flavor_summary(root, rows, *, title="내 향미 경향"):
     flavor.pack(fill="x")
     counts = tk.StringVar(window)
     ttk.Label(frame, textvariable=counts, justify="left").pack(anchor="w", pady=10)
+    ttk.Button(frame, text="느낀 날과 못 느낀 날 비교",
+               command=lambda: show_flavor_conditions(window, rows[flavor.current()])).pack(anchor="w", pady=(0, 8))
     ttk.Label(frame, text="근거가 된 시음 기록").pack(anchor="w")
     tasting = ttk.Combobox(frame, state="readonly")
     tasting.pack(fill="x", pady=(0, 5))
@@ -53,21 +56,7 @@ def show_flavor_summary(root, rows, *, title="내 향미 경향"):
 
     def render_tasting(event=None):
         evidence = rows[flavor.current()].tastings[tasting.current()]
-        note = evidence.note
-        view.configure(state="normal")
-        view.delete("1.0", "end")
-        view.insert("end", f"{note.tasted_on} · {note.drink}\n", "heading")
-        view.insert("end", f"판·배치·캐스크   {note.edition or '미확인'}\n")
-        view.insert("end", f"마신 방식·그날의 상태   {note.conditions or '미기록'}\n\n")
-        view.insert("end", "시음 메모 (원문)\n", "heading")
-        view.insert("end", note.body)
-        for item in evidence.observations:
-            view.insert("end", f"\n\n{item.descriptor}\n", "heading")
-            view.insert("end", f"감지 여부   {item.perceived}\n선호   {item.preference}")
-            if item.source_text:
-                view.insert("end", f"\n공개 자료의 표현   {item.source_text}\n출처   {item.source_url}")
-        view.configure(state="disabled")
-        view.yview_moveto(0)
+        render_tasting_evidence(view, evidence)
 
     def render_flavor(event=None):
         row = rows[flavor.current()]

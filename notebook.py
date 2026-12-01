@@ -184,6 +184,15 @@ def tasting_response(responses: Iterable[str]) -> str:
     return next(iter(assessed), "미평가")
 
 
+def perception_groups(summary: FlavorSummary) -> dict[str, tuple[TastingEvidence, ...]]:
+    groups = {"느꼈음": [], "못 느꼈음": []}
+    for tasting in summary.tastings:
+        perceived = tasting_response(item.perceived for item in tasting.observations)
+        if perceived in groups:
+            groups[perceived].append(tasting)
+    return {answer: tuple(entries) for answer, entries in groups.items()}
+
+
 def local_database() -> Path:
     base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share")
     return base / "dig_drink" / "notebook.sqlite3"
