@@ -62,6 +62,37 @@ class DrinkRequestTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(selection_index(text), expected)
 
+    def test_ingredient_and_flavor_predicates_filter_their_own_terms(self):
+        with_honey = replace(self.pale, ingredient_tags=("꿀", "생강"), flavor_tags=("복숭아", "후추"))
+        honey_aroma = replace(self.other, ingredient_tags=("복숭아",), flavor_tags=("꿀", "생강"))
+        legacy = replace(self.rum, tags=("꿀", "생강", "복숭아", "후추"), flavor_tags=())
+        catalog = (with_honey, honey_aroma, legacy)
+        cases = (
+            ("원료가 꿀인 맥주", (with_honey,)),
+            ("꿀과 생강을 넣은 맥주", (with_honey,)),
+            ("꿀과 생강 향이 나는 맥주", (honey_aroma,)),
+            ("꿀을 넣고 복숭아 향이 나는 맥주", (with_honey,)),
+            ("복숭아를 넣고 꿀 향이 나는 맥주", (honey_aroma,)),
+            ("꿀과 후추를 넣은 맥주", ()),
+            ("후추를 넣은 럼", ()),
+        )
+        for query, expected in cases:
+            with self.subTest(query=query):
+                self.assertEqual(recommend(catalog, query).products, expected)
+
+    def test_korean_and_foreign_origins_can_be_combined_with_flavor_or_country(self):
+        local = replace(self.pale, country="한국", name="Demo Korean Beer", korean_name="가상 국내 에일")
+        catalog = (self.other, self.rum, local)
+        for term in ("국내", "국산", "대한민국", "한국산"):
+            with self.subTest(term=term):
+                self.assertEqual(recommend(catalog, f"감귤 향이 나는 {term} 맥주").products, (local,))
+        for query, expected in (
+            ("해외 술 찾아줘", (self.other, self.rum)), ("외국 맥주", (self.other,)),
+            ("해외 미국 맥주", (self.other,)), ("해외 한국 맥주", ()),
+        ):
+            with self.subTest(query=query):
+                self.assertEqual(recommend(catalog, query).products, expected)
+
     def test_bundled_examples_yield_only_the_matching_public_evidence(self):
         catalog = load_catalog()
         answer = recommend(catalog, "솔향 나는 미국 맥주를 찾고 싶어")
@@ -70,6 +101,12 @@ class DrinkRequestTests(unittest.TestCase):
             self.assertEqual((product.country, product.category), ("미국", "맥주"))
             self.assertIn("솔향", product.flavor_tags)
         self.assertEqual(recommend(catalog, "복숭아로 만든 럼").products, ())
+        busan = next(p for p in catalog if p.catalog_id == "gorilla-busan-pale-ale")
+        self.assertIn(busan, recommend(catalog, "시트라 홉을 넣은 한국 맥주").products)
+        citrus = recommend(catalog, "감귤 맛이 나는 맥주").products
+        self.assertIn(busan, citrus)
+        self.assertTrue(any(p.country != "한국" for p in citrus))
+        self.assertNotIn(busan, recommend(catalog, "감귤을 넣은 한국 맥주").products)
 
 
 if __name__ == "__main__":

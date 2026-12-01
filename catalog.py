@@ -37,6 +37,7 @@ class Product:
     recipe_summary: str = ""
     releases: tuple[Release, ...] = ()
     flavor_tags: tuple[str, ...] = ()
+    ingredient_tags: tuple[str, ...] = ()
 
     @property
     def key(self) -> str:
@@ -47,7 +48,16 @@ class Product:
 
     @property
     def search_tags(self) -> tuple[str, ...]:
-        return tuple(dict.fromkeys(self.tags + self.flavor_tags))
+        return tuple(dict.fromkeys(self.tags + self.flavor_tags + self.ingredient_tags))
+
+    @property
+    def origin_terms(self) -> tuple[str, ...]:
+        """Korean search terms for the production location in this catalog."""
+        if self.country in ("한국", "대한민국"):
+            return ("국내", "국산", "한국", "대한민국")
+        if self.country in ("미확인", "불명"):
+            return ()
+        return ("해외", "외국")
 
     def reference_observation(self, descriptor: str) -> Observation:
         if descriptor not in self.flavor_tags:
@@ -67,6 +77,12 @@ def _validate_address(address: str, context: str) -> None:
 def _validate_day(value: str, context: str) -> None:
     if date.fromisoformat(value).isoformat() != value:
         raise ValueError(f"{context}의 날짜를 YYYY-MM-DD로 입력해 주세요.")
+
+
+def _read_tags(values, context: str) -> tuple[str, ...]:
+    if not isinstance(values, list) or not all(isinstance(value, str) and value.strip() for value in values):
+        raise ValueError(f"{context} 목록을 확인해 주세요.")
+    return tuple(value.strip() for value in values)
 
 
 def _read_releases(entries, number: int) -> tuple[Release, ...]:
@@ -113,12 +129,11 @@ def load_catalog(path: Path | None = None) -> list[Product]:
             raise ValueError(f"제품 {number}번 정보를 읽을 수 없습니다.")
         if not all(isinstance(record.get(key), str) and record[key].strip() for key in text_fields):
             raise ValueError(f"제품 {number}번의 필수 항목을 확인해 주세요.")
-        tags = record.get("tags")
-        if not isinstance(tags, list) or not tags or not all(isinstance(tag, str) and tag.strip() for tag in tags):
+        tags = _read_tags(record.get("tags"), f"제품 {number}번의 검색어")
+        if not tags:
             raise ValueError(f"제품 {number}번의 검색어 목록을 확인해 주세요.")
-        flavor_tags = record.get("flavor_tags", [])
-        if not isinstance(flavor_tags, list) or not all(isinstance(tag, str) and tag.strip() for tag in flavor_tags):
-            raise ValueError(f"제품 {number}번의 향미 표현 목록을 확인해 주세요.")
+        flavor_tags = _read_tags(record.get("flavor_tags", []), f"제품 {number}번의 향미 표현")
+        ingredient_tags = _read_tags(record.get("ingredient_tags", []), f"제품 {number}번의 확인된 원재료")
         values = {key: record[key].strip() for key in text_fields}
         for key in ("recipe_url", "recipe_summary"):
             value = record.get(key, "")
@@ -137,8 +152,8 @@ def load_catalog(path: Path | None = None) -> list[Product]:
         ):
             raise ValueError(f"제품 {number}번의 식별자는 영문 소문자와 숫자, 붙임표로 입력해 주세요.")
         releases = _read_releases(record.get("releases", []), number)
-        product = Product(**values, tags=tuple(tag.strip() for tag in tags), catalog_id=catalog_id,
-                          releases=releases, flavor_tags=tuple(tag.strip() for tag in flavor_tags))
+        product = Product(**values, tags=tags, catalog_id=catalog_id, releases=releases,
+                          flavor_tags=flavor_tags, ingredient_tags=ingredient_tags)
         key = product.key
         if key in keys:
             raise ValueError(f"제품 {number}번의 식별자가 다른 제품과 중복됩니다.")
@@ -169,7 +184,7 @@ def _match_product(product: Product, terms: list[str]) -> tuple[bool, tuple[Rele
         return True, product.releases
     base = _release_search_text(" ".join((product.name, product.korean_name, product.producer,
                                          product.country, product.category, product.evidence,
-                                         *product.search_tags)))
+                                         *product.search_tags, *product.origin_terms)))
     remaining = [term for term in terms if not _contains_term(base, term)]
     if not remaining:
         return True, product.releases

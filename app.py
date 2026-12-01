@@ -302,7 +302,7 @@ class FeedbackDialog(tk.Toplevel):
 class CatalogDialog(tk.Toplevel):
     def __init__(self, root, products, favorites, notebook, *, initial_request=None):
         super().__init__(root)
-        self.title("해외 술 탐색")
+        self.title("국내외 술 탐색")
         self.transient(root)
         self.geometry("850x510")
         self.minsize(640, 400)
@@ -324,7 +324,7 @@ class CatalogDialog(tk.Toplevel):
         self.category = ttk.Combobox(filters, state="readonly", width=12,
                                      values=["전체 주종", *sorted({p.category for p in products})])
         for column, (label, control) in enumerate((
-            ("제품명, 생산자, 향미, 배치·캐스크 검색", search), ("국가", self.country), ("주종", self.category),
+            ("제품명, 생산자, 향미, 원재료, 배치·캐스크 검색", search), ("국가", self.country), ("주종", self.category),
         )):
             ttk.Label(filters, text=label).grid(row=0, column=column, sticky="w")
             control.grid(row=1, column=column, sticky="ew", padx=(0, 6))
@@ -424,6 +424,8 @@ class CatalogDialog(tk.Toplevel):
         if not text:
             return
         command = re.sub(r"[\s.!?]+", "", text)
+        if self.answer_ingredient_question(command):
+            return
         index = selection_index(text)
         named = named_choices(self.matches, text) if index is None else ()
         if len(named) == 1:
@@ -504,6 +506,43 @@ class CatalogDialog(tk.Toplevel):
         self.status.set(f"후보 {len(self.matches)}개")
         self.render()
 
+    def answer_ingredient_question(self, command):
+        noun = r"(?:원재료|원료|재료)"
+        question = re.fullmatch(
+            rf"(.*?)(?:{noun}(?:를|가|는|은)?(?:좀)?(?:알려줘요?|알려주세요|보여줘요?|보여주세요|뭐야|뭐예요|뭔가요)"
+            rf"|(?:뭐로|무엇으로|(?:무슨|어떤){noun}로)(?:만들었|만들어졌|빚었)(?:어(?:요)?|나요|지)?"
+            rf"|(?:무슨|어떤){noun}(?:가|를)?(?:들어갔|들었|쓰였|사용했)(?:어(?:요)?|나요|지)?)",
+            command,
+        )
+        if not question:
+            return False
+        target = re.sub(r"(?:의|은|는)$", "", question[1])
+        if target not in ("", "이건", "그건", "이거", "그거", "이술", "그술", "이제품", "그제품"):
+            index = selection_index(target)
+            if index is None:
+                names = named_choices(self.matches, target + "보여줘")
+                if len(names) != 1:
+                    self.listing.selection_clear(0, "end")
+                    self.render()
+                    self.reply.set("원재료를 확인할 후보의 번호나 제품명을 하나 골라 주세요.")
+                    return True
+                index = names[0]
+            if not self.select_candidate(index):
+                return True
+        selected = self.listing.curselection()
+        if not selected:
+            self.reply.set("원재료를 확인할 제품을 먼저 골라 주세요. ‘두 번째 술 원재료 알려줘’처럼 물을 수 있습니다.")
+            return True
+        product = self.matches[selected[0]]
+        if product.ingredient_tags:
+            answer = "확인한 원재료 (부분 목록) · " + ", ".join(product.ingredient_tags)
+        else:
+            answer = "현재 제품 자료에서 확인한 원재료 표기가 없습니다."
+        self.reply.set(f"{product.korean_name} · {answer}\n{product.producer} 제품 설명 · 확인일 {product.checked_on}")
+        self.render()
+        self.detail.yview("producer_evidence")
+        return True
+
     def reset(self):
         self.country.current(0)
         self.category.current(0)
@@ -579,17 +618,21 @@ class CatalogDialog(tk.Toplevel):
                     counts = " · ".join(f"{label} {count}회" for label, count in summary.preference_counts.items())
                     self.detail.insert("end", f"{summary.descriptor}   {counts}\n")
                 self.detail.insert("end", "\n")
+            self.detail.mark_set("producer_evidence", "end-1c")
+            self.detail.mark_gravity("producer_evidence", "left")
             self.detail.insert("end", "생산자가 공개한 내용\n", "heading")
             self.detail.insert("end", product.evidence)
+            self.detail.insert("end", "\n\n생산자 자료에서 확인한 원재료 (부분 목록)\n", "heading")
+            self.detail.insert("end", ", ".join(product.ingredient_tags) or "현재 제품 자료에서 확인한 원재료 표기가 없습니다.")
+            self.detail.insert("end", "\n\n출처\n", "heading")
+            self.detail.insert("end", f"{product.url}\n확인일   {product.checked_on}")
             self.detail.insert("end", "\n\n취향 대조에 쓰는 향미\n", "heading")
             self.detail.insert("end", ", ".join(product.flavor_tags) or "확인한 향미 표현 없음")
-            flavor_keys = {label_key(tag) for tag in product.flavor_tags}
-            other_tags = [tag for tag in product.tags if label_key(tag) not in flavor_keys]
+            shown_terms = {label_key(tag) for tag in (*product.flavor_tags, *product.ingredient_tags)}
+            other_tags = [tag for tag in product.tags if label_key(tag) not in shown_terms]
             if other_tags:
                 self.detail.insert("end", "\n\n그 밖의 제품 검색어\n", "heading")
                 self.detail.insert("end", ", ".join(other_tags))
-            self.detail.insert("end", "\n\n출처\n", "heading")
-            self.detail.insert("end", f"{product.url}\n확인일   {product.checked_on}")
         elif self.conversational:
             if self.matches:
                 self.detail.insert("end", "‘두 번째 술 보여줘’처럼 번호나 제품명을 입력하면 생산자 설명과 출처가 열립니다.")
@@ -685,7 +728,7 @@ def show_interests(root, notebook, interests, start_tasting):
     actions.pack(side="bottom", fill="x", pady=(10, 0))
     ttk.Button(actions, text="닫기", command=close).pack(side="right")
     if not interests:
-        ttk.Label(frame, text="아직 관심 제품이 없습니다.\n‘해외 술 탐색’에서 제품을 골라 ‘마셔보고 싶다’를 누르세요.").pack()
+        ttk.Label(frame, text="아직 관심 제품이 없습니다.\n첫 화면에서 원하는 술을 찾고 ‘관심 목록에 담아줘’라고 입력하세요.").pack()
         return
 
     window.geometry("660x490")
@@ -770,7 +813,7 @@ class App:
         self.import_button.pack(side="right")
         self.summary_button = ttk.Button(header, text="내 향미 경향", command=self.flavor_summary)
         self.summary_button.pack(side="right", padx=(0, 6))
-        self.catalog_button = ttk.Button(header, text="해외 술 탐색", command=self.open_catalog)
+        self.catalog_button = ttk.Button(header, text="국내외 술 탐색", command=self.open_catalog)
         self.catalog_button.pack(side="right", padx=(0, 6))
         self.interests_button = ttk.Button(header, text="관심 목록", command=self.open_interests)
         self.interests_button.pack(side="right", padx=(0, 6))

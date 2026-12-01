@@ -50,6 +50,7 @@ class DrinkConversationTests(unittest.TestCase):
         self.dialog.status = Mock()
         self.dialog.reply = Mock()
         self.dialog.render = Mock()
+        self.dialog.detail = Mock()
         self.dialog.listing = ResultList()
         self.dialog.notebook = Mock()
         self.dialog.notebook.save_interest.return_value = (123, True)
@@ -96,6 +97,39 @@ class DrinkConversationTests(unittest.TestCase):
         self.dialog.submit_request("2번")
         self.dialog.submit_request("관심 목록에 담아줘")
         self.dialog.notebook.save_interest.assert_called_once_with(self.beer)
+
+    def test_ingredient_followup_is_read_only_and_only_shows_the_selected_producers_ingredients(self):
+        local = replace(self.beer, country="한국", name="Korean Hops Ale", korean_name="가상 한국 에일",
+                        ingredient_tags=("시트라 홉",), flavor_tags=("복숭아",))
+        self.dialog.products = [self.beer, local]
+        self.dialog.submit_request("맥주 추천해줘")
+        self.dialog.submit_request("원재료 알려줘")
+        self.assertIn("먼저", self.dialog.reply.set.call_args.args[0])
+        self.assertEqual(self.dialog.listing.curselection(), ())
+
+        self.dialog.submit_request("두 번째 술 원재료 알려줘")
+        self.assertEqual(self.dialog.listing.curselection(), (1,))
+        answer = self.dialog.reply.set.call_args.args[0]
+        for public_field in (local.korean_name, "부분 목록", "시트라 홉", local.producer, local.checked_on):
+            self.assertIn(public_field, answer)
+        self.assertNotIn("복숭아", answer)
+        self.dialog.detail.yview.assert_called_with("producer_evidence")
+
+        self.dialog.submit_request("가상 라거 원재료 알려줘")
+        self.assertEqual(self.dialog.listing.curselection(), (0,))
+        self.assertIn("확인한 원재료 표기가 없", self.dialog.reply.set.call_args.args[0])
+        self.assertNotIn("맥아", self.dialog.reply.set.call_args.args[0])
+        self.assertEqual(self.dialog.matches, [self.beer, local])
+        self.assertEqual(self.dialog.notebook.mock_calls, [])
+
+    def test_ambiguous_ingredient_question_clears_stale_target_before_saving(self):
+        self.dialog.submit_request("미국 맥주")
+        self.dialog.submit_request("첫 번째")
+        self.assertEqual(self.dialog.listing.curselection(), (0,))
+        self.dialog.submit_request("가상 원재료 알려줘")
+        self.assertEqual(self.dialog.listing.curselection(), ())
+        self.dialog.submit_request("관심 목록에 담아줘")
+        self.dialog.notebook.save_interest.assert_not_called()
 
 
 if __name__ == "__main__":

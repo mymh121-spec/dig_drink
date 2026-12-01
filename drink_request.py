@@ -55,9 +55,12 @@ _FILLER = tuple(sorted(set("""
     알려주세요 알려줘요 알려줘 보여주세요 보여줘요 보여줘 보고싶어요 보고싶어
     마셔보고싶어요 마셔보고싶어 마시고싶어요 마시고싶어 마시기좋은 마실 마셔볼
     뭐가있을까요 뭐가있을까 뭐가있어 뭐있어 뭐있나요 있을까요 있을까 있나요 있어요 있어 인가요
-    향이나는 향이있는 향이느껴지는 향나는 맛이나는 맛이있는 느낌이나는
-    향이나 향과 향의 향이 향 맛이 맛 나는 나고 느껴지는 풍미 풍기는 있는
-    원료로 재료로 사용한 넣은 들어있는 들어간 만든 넣어서 사용해서
+    향이나는 향이있는 향이느껴지는 향이나고 맛이나고 향도나고 향나는 맛이나는 맛이있는 느낌이나는
+    향이나 향과 향의 향이 향 맛이 맛 나는 나고 느껴지는 풍미 향미 풍기는 있는
+    원재료 원료 재료 사용한 사용하고 사용해 사용하여 사용해서 쓰인 쓴 썼고
+    넣은 넣고 넣어서 넣어 들어있는 들어간 들어가고 들어갔고 들어가면서 들어가 들어있고
+    첨가한 첨가하고 함유한 함유하고 함유된 만든 만들고 만들어진 만들어졌고
+    빚고 빚은 인 이고 이며 이랑 랑 은 는 로는 으로는
     생산된 생산한 생산하는 생산 제조한 빚은 양조한 증류한 원산지 생산국
     가운데 중에서 중에 중 종류 제품으로 제품을 제품 술로 술을 술이 술 걸로 걸 거를 거
     한가지 한병 한잔 하나 어떤 오늘 나한테 나에게 내가 나는 혹시 조금 좀 원해요 원해
@@ -73,13 +76,36 @@ _UNSUPPORTED = (
     (r"또는|혹은|아니면|거나", "여러 선택지 중 하나"),
 )
 _SWEET = ("달달한", "달콤한", "단술", "단맛", "달지", "드라이한", "안단", "안달")
-_SENSORY = re.compile(r"(?:(?:의|같은)?(?:향|맛|풍미)|(?:가|이)?(?:나는|느껴지))")
-_INGREDIENT = re.compile(r"(?:을|를|이|가|로|으로)?(?:원료|재료|사용|넣|들어|만든|만들|빚)")
+_SENSORY = re.compile(r"(?:(?:의|같은)?(?:향|맛|풍미)|(?:가|이)?(?:나는|나고|느껴지))")
+_INGREDIENT = re.compile(r"(?:을|를|이|가|은|는|으로|로)?(?:(?:원재료|원료|재료)(?:로|인|이고|이며)|"
+                         r"사용|넣|들어|만든|만들|빚|첨가|함유|쓰인|쓴|썼)")
+_COORDINATOR = re.compile(r"(?:과|와|하고|그리고|이랑|랑)(?:함께)?")
 
 
-def _ingredient_question() -> DrinkResult:
-    return DrinkResult((), "카탈로그의 일반 검색어만으로 실제 원재료 사용을 확인할 수 없습니다. "
-                           "제품 탐색에서 재료 이름을 검색해 생산자 원문을 확인하거나, 원하는 향미를 알려 주세요.")
+def _explicit_roles(request: str, mentions: list[tuple[str, int, int]],
+                    vocabulary: dict[str, dict[str, set[int]]]) -> list[str]:
+    """Apply each predicate to its own noun phrase, including coordinated nouns."""
+    roles = [""] * len(mentions)
+    first = 0
+    while first < len(mentions):
+        last = first
+        while last + 1 < len(mentions):
+            gap = request[mentions[last][2]:mentions[last + 1][1]]
+            if not _COORDINATOR.fullmatch(gap):
+                break
+            # In "미국 맥주, 솔향 나는 술" the predicate modifies 솔향, not 맥주.
+            facets = {"향미", "검색어", "원재료"}
+            if not all(facets.intersection(vocabulary[mentions[i][0]]) for i in (last, last + 1)):
+                break
+            last += 1
+        before = request[mentions[first - 1][2] if first else 0:mentions[first][1]]
+        after = request[mentions[last][2]:mentions[last + 1][1] if last + 1 < len(mentions) else len(request)]
+        if _INGREDIENT.match(after) or re.search(r"(?:원재료|원료|재료)(?:가|는|로는|로)?$", before):
+            roles[first:last + 1] = ["원재료"] * (last - first + 1)
+        elif _SENSORY.match(after) or re.search(r"(?:향미|향|풍미|맛)(?:이|가|은|는)$", before):
+            roles[first:last + 1] = ["향미"] * (last - first + 1)
+        first = last + 1
+    return roles
 
 
 def recommend(products: Iterable[Product], text: str) -> DrinkResult:
@@ -97,16 +123,15 @@ def recommend(products: Iterable[Product], text: str) -> DrinkResult:
         if re.search(pattern, request):
             return DrinkResult((), f"현재 자료로 확인하기 어려운 조건입니다 ({constraint}). "
                                    "원하는 나라, 주종 또는 향미를 알려 주세요.")
-    if re.search(r"원료|재료|첨가|넣은|들어간|들어있는", request):
-        return _ingredient_question()
+    request = _compact(text.replace(",", "그리고"))
     # A catalog term can occur in different roles in different products.
     vocabulary: dict[str, dict[str, set[int]]] = {}
     labels: dict[str, str] = {}
     for idx, product in enumerate(products):
         for role, values in (
             ("제품", (product.name, product.korean_name)), ("생산자", (product.producer,)),
-            ("나라", (product.country,)), ("주종", (product.category,)),
-            ("향미", product.flavor_tags), ("검색어", product.tags),
+            ("나라", (product.country,)), ("생산지", product.origin_terms), ("주종", (product.category,)),
+            ("향미", product.flavor_tags), ("원재료", product.ingredient_tags), ("검색어", product.tags),
         ):
             for value in values:
                 key = _compact(value)
@@ -122,9 +147,7 @@ def recommend(products: Iterable[Product], text: str) -> DrinkResult:
             labels.setdefault(key, "단맛")
             vocabulary.setdefault(key, {})["향미"] = sweet_products
     words = sorted(vocabulary, key=len, reverse=True)
-    candidates = set(range(len(products)))
-    conditions = []
-    used = {"나라": set(), "주종": set()}
+    mentions = []
     position = 0
     while position < len(request):
         word = next((term for term in words if request.startswith(term, position)), "")
@@ -143,18 +166,20 @@ def recommend(products: Iterable[Product], text: str) -> DrinkResult:
             return DrinkResult((), f"‘{remainder}’ 부분을 카탈로그 조건과 연결하지 못했습니다. "
                                    "나라, 주종, 제품명이나 원하는 향미로 다시 알려 주세요.")
 
-        roles = vocabulary[word]
+        mentions.append((word, position, position + len(word)))
         position += len(word)
-        after = request[position:]
-        if any(role in roles for role in ("제품", "주종", "나라", "생산자")):
-            role = next(role for role in ("제품", "주종", "나라", "생산자") if role in roles)
-        elif _INGREDIENT.match(after):
-            return _ingredient_question()
-        elif (_SENSORY.match(after) or "향미" in roles or
-              re.match(r"(?:과|와|하고).+?(?:향|맛|풍미)(?:이?나는|이?있|을?느낄)", after)):
-            role = "향미"
-        else:
-            role = "검색어"
+
+    explicit = _explicit_roles(request, mentions, vocabulary)
+    if "원재료" not in explicit and re.search(r"원료|재료|첨가|넣은|들어간|들어있는", request):
+        return DrinkResult((), "원하는 원재료 이름을 알려 주세요. 생산자가 사용을 확인한 제품을 찾습니다.")
+    candidates = set(range(len(products)))
+    conditions = []
+    used = {"나라": set(), "주종": set()}
+    for (word, _, _), requested_role in zip(mentions, explicit):
+        roles = vocabulary[word]
+        role = requested_role or next(
+            role for role in ("제품", "주종", "나라", "생산지", "생산자", "향미", "원재료", "검색어") if role in roles
+        )
         if role not in roles:
             return DrinkResult((), f"‘{labels[word]}’의 {role} 근거를 찾지 못했습니다. 다른 조건을 알려 주세요.")
         if role in used:

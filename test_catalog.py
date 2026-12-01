@@ -52,6 +52,7 @@ class CatalogTests(unittest.TestCase):
             del record["recipe_summary"]
             del record["releases"]
             del record["flavor_tags"]
+            del record["ingredient_tags"]
         self.write_data(records)
         legacy_products = load_catalog(self.path)
         self.assertCountEqual(legacy_products, [replace(p, flavor_tags=()) for p in self.products])
@@ -216,25 +217,31 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(match.matches, (profile,))
 
     def test_flavor_alias_is_searchable_and_ingredient_and_pairing_terms_stay_searchable(self):
-        product = replace(self.gin, tags=("흑밀",), flavor_tags=("Cédrat", "시트론"),
-                          evidence="시트론 향이 난다. 구운 생선 요리에 곁들인다.")
-        for query in ("흑밀", "생선", "CEDRAT", "흑밀 시트론"):
+        product = replace(self.gin, tags=("밀",), flavor_tags=("Cédrat", "시트론"), ingredient_tags=("흑밀", "black wheat"),
+                          evidence="흑밀을 넣었고 시트론 향이 난다. 구운 생선 요리에 곁들인다.")
+        for query in ("밀", "흑밀", "black wheat", "생선", "CEDRAT", "흑밀 시트론"):
             with self.subTest(query=query):
                 self.assertEqual(search_products([product], query), [product])
         profiles = [FlavorSummary(term, (), {}, {"좋았음": 1}) for term in ("흑밀", "생선", "cedrat")]
         [match] = match_preferences([product], profiles)
         self.assertEqual(match.matches, (profiles[2],))
+        with self.assertRaises(ValueError):
+            product.reference_observation("흑밀")
 
-    def test_optional_flavor_tags_require_a_list_of_nonblank_strings(self):
-        product = replace(self.gin, catalog_id="example-gin", flavor_tags=())
+    def test_optional_flavor_and_ingredient_tags_require_lists_of_nonblank_strings(self):
+        product = replace(self.gin, catalog_id="example-gin", flavor_tags=("귤껍질",), ingredient_tags=("호밀",))
         record = asdict(product)
         self.write_data([record])
         self.assertEqual(load_catalog(self.path), [product])
-        for invalid in (None, "귤", {}, [""], ["  "], [1], ["귤", None]):
-            with self.subTest(flavor_tags=invalid):
-                self.write_data([{**record, "flavor_tags": invalid}])
-                with self.assertRaises(ValueError):
-                    load_catalog(self.path)
+        for field in ("flavor_tags", "ingredient_tags"):
+            for invalid in (None, "귤", {}, [""], ["  "], [1], ["귤", None]):
+                with self.subTest(field=field, invalid=invalid):
+                    self.write_data([{**record, field: invalid}])
+                    with self.assertRaises(ValueError):
+                        load_catalog(self.path)
+            for empty in ({**record, field: []}, {key: value for key, value in record.items() if key != field}):
+                self.write_data([empty])
+                self.assertEqual(load_catalog(self.path), [replace(product, **{field: ()})])
 
     def test_bundled_pale_ale_ingredient_and_tasting_note_have_distinct_roles(self):
         pale_ale = next(p for p in load_catalog() if p.catalog_id == "sierra-nevada-pale-ale")
