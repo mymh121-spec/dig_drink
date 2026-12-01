@@ -12,19 +12,20 @@ class CatalogTests(unittest.TestCase):
     def setUp(self):
         self.gin = Product(
             name="Myrö Sample Gin", korean_name="가상 들꽃 진", producer="Straße Works",
-            country="핀란드", category="진", evidence="이 제품의 원료는 호밀과 허브다.",
-            tags=("귤껍질", "솔잎"), url="https://example.org/only-in-url",
+            country="핀란드", category="진", evidence="호밀과 허브가 들어가고 귤껍질과 솔잎 향이 난다.",
+            tags=("호밀", "자작나무 잎"), flavor_tags=("귤껍질", "솔잎"),
+            url="https://example.org/only-in-url",
             checked_on="2026-11-09",
         )
         self.beer = replace(
             self.gin, name="Ridge Sample Ale", korean_name="가상 바위 에일",
-            producer="Ridge Works", category="맥주", evidence="맥아의 고소한 향",
-            tags=("헤이즐넛",), url="https://example.org/ale",
+            producer="Ridge Works", category="맥주", evidence="맥아를 썼고 헤이즐넛처럼 고소한 향이 난다.",
+            tags=("맥아",), flavor_tags=("헤이즐넛",), url="https://example.org/ale",
         )
         self.other_gin = replace(
             self.gin, name="Meadow Sample Gin", korean_name="가상 연못 진",
-            producer="Meadow Lab", country="인도", evidence="향신료를 사용했다.",
-            tags=("후추",), url="https://example.org/sample-gin",
+            producer="Meadow Lab", country="인도", evidence="향신료를 사용했고 후추처럼 알싸한 여운이 있다.",
+            tags=("향신료",), flavor_tags=("후추",), url="https://example.org/sample-gin",
         )
         self.products = [self.gin, self.beer, self.other_gin]
         temp = tempfile.TemporaryDirectory()
@@ -50,8 +51,13 @@ class CatalogTests(unittest.TestCase):
             del record["recipe_url"]
             del record["recipe_summary"]
             del record["releases"]
+            del record["flavor_tags"]
         self.write_data(records)
-        self.assertCountEqual(load_catalog(self.path), self.products)
+        legacy_products = load_catalog(self.path)
+        self.assertCountEqual(legacy_products, [replace(p, flavor_tags=()) for p in self.products])
+        self.assertEqual(search_products(legacy_products, "자작나무 잎"), [replace(self.gin, flavor_tags=())])
+        preference = FlavorSummary("자작나무 잎", (), {}, {"좋았음": 1})
+        self.assertEqual(match_preferences(legacy_products, [preference]), [])
         original_key = self.gin.key
         records[0]["url"] = "https://example.org/new-source"
         self.write_data(records)
@@ -198,15 +204,46 @@ class CatalogTests(unittest.TestCase):
 
     def test_preference_match_uses_exact_normalized_tags_and_counts_each_summary_once(self):
         profile = FlavorSummary("  Ｃafé   Rose  ", (), {}, {"좋았음": 2})
-        tagged = replace(self.gin, tags=("Cafe\tRose", "CAFÉ ROSE"))
+        tagged = replace(self.gin, flavor_tags=("Cafe\tRose", "CAFÉ ROSE"))
         text_only = replace(self.beer, name="Cafe Rose", korean_name="Café Rose",
-                            evidence="Cafe Rose", recipe_summary="Cafe Rose", tags=("Cafe Rosehip",))
-        short = replace(self.other_gin, tags=("Rose", "Cafe"))
+                            evidence="Cafe Rose", recipe_summary="Cafe Rose", tags=("Cafe Rose",),
+                            flavor_tags=("Cafe Rosehip",))
+        short = replace(self.other_gin, flavor_tags=("Rose", "Cafe"))
         results = match_preferences([text_only, tagged, short], [profile])
         self.assertEqual([item.product for item in results], [tagged])
         [match] = results
         self.assertEqual(match.label, "좋았던 표현 일치")
         self.assertEqual(match.matches, (profile,))
+
+    def test_flavor_alias_is_searchable_and_ingredient_and_pairing_terms_stay_searchable(self):
+        product = replace(self.gin, tags=("흑밀",), flavor_tags=("Cédrat", "시트론"),
+                          evidence="시트론 향이 난다. 구운 생선 요리에 곁들인다.")
+        for query in ("흑밀", "생선", "CEDRAT", "흑밀 시트론"):
+            with self.subTest(query=query):
+                self.assertEqual(search_products([product], query), [product])
+        profiles = [FlavorSummary(term, (), {}, {"좋았음": 1}) for term in ("흑밀", "생선", "cedrat")]
+        [match] = match_preferences([product], profiles)
+        self.assertEqual(match.matches, (profiles[2],))
+
+    def test_optional_flavor_tags_require_a_list_of_nonblank_strings(self):
+        product = replace(self.gin, catalog_id="example-gin", flavor_tags=())
+        record = asdict(product)
+        self.write_data([record])
+        self.assertEqual(load_catalog(self.path), [product])
+        for invalid in (None, "귤", {}, [""], ["  "], [1], ["귤", None]):
+            with self.subTest(flavor_tags=invalid):
+                self.write_data([{**record, "flavor_tags": invalid}])
+                with self.assertRaises(ValueError):
+                    load_catalog(self.path)
+
+    def test_bundled_pale_ale_ingredient_and_tasting_note_have_distinct_roles(self):
+        pale_ale = next(p for p in load_catalog() if p.catalog_id == "sierra-nevada-pale-ale")
+        hops = FlavorSummary("캐스케이드 홉", (), {}, {"좋았음": 1})
+        pine = FlavorSummary("솔향", (), {}, {"아쉬웠음": 1})
+        self.assertEqual(search_products([pale_ale], "캐스케이드 홉"), [pale_ale])
+        [match] = match_preferences([pale_ale], [hops, pine])
+        self.assertEqual(match.matches, (pine,))
+        self.assertEqual(match.label, "아쉬웠던 표현 일치")
 
     def test_perception_and_neutral_ratings_do_not_become_preferences(self):
         profiles = [
@@ -224,13 +261,13 @@ class CatalogTests(unittest.TestCase):
         across_tastings = FlavorSummary("솔잎", (), {}, {"좋았음": 2, "아쉬웠음": 1})
         profiles = [liked, disliked, within_tasting, across_tastings]
         rows = [
-            replace(self.gin, name="N2", tags=("후추",)),
-            replace(self.gin, name="M3", tags=("솔잎",)),
-            replace(self.gin, name="P2", tags=("귤껍질",)),
-            replace(self.gin, name="M2", tags=("허브",)),
-            replace(self.gin, name="N1", tags=("후추",)),
-            replace(self.gin, name="M1", tags=("후추", "귤껍질")),
-            replace(self.gin, name="P1", tags=("귤껍질",)),
+            replace(self.gin, name="N2", flavor_tags=("후추",)),
+            replace(self.gin, name="M3", flavor_tags=("솔잎",)),
+            replace(self.gin, name="P2", flavor_tags=("귤껍질",)),
+            replace(self.gin, name="M2", flavor_tags=("허브",)),
+            replace(self.gin, name="N1", flavor_tags=("후추",)),
+            replace(self.gin, name="M1", flavor_tags=("후추", "귤껍질")),
+            replace(self.gin, name="P1", flavor_tags=("귤껍질",)),
         ]
         matches = match_preferences(rows, profiles)
         self.assertEqual([(item.product.name, item.label) for item in matches], [

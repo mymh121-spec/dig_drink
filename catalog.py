@@ -1,6 +1,7 @@
 import json
 import re
 import unicodedata
+from collections import defaultdict
 from dataclasses import MISSING, dataclass, fields
 from datetime import date
 from pathlib import Path
@@ -35,6 +36,7 @@ class Product:
     recipe_url: str = ""
     recipe_summary: str = ""
     releases: tuple[Release, ...] = ()
+    flavor_tags: tuple[str, ...] = ()
 
     @property
     def key(self) -> str:
@@ -42,6 +44,10 @@ class Product:
             return "id:" + self.catalog_id
         identity = [label_key(part) for part in (self.country, self.producer, self.name)]
         return "legacy:" + json.dumps(identity, ensure_ascii=False, separators=(",", ":"))
+
+    @property
+    def search_tags(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(self.tags + self.flavor_tags))
 
 
 def _validate_address(address: str, context: str) -> None:
@@ -103,6 +109,9 @@ def load_catalog(path: Path | None = None) -> list[Product]:
         tags = record.get("tags")
         if not isinstance(tags, list) or not tags or not all(isinstance(tag, str) and tag.strip() for tag in tags):
             raise ValueError(f"제품 {number}번의 검색어 목록을 확인해 주세요.")
+        flavor_tags = record.get("flavor_tags", [])
+        if not isinstance(flavor_tags, list) or not all(isinstance(tag, str) and tag.strip() for tag in flavor_tags):
+            raise ValueError(f"제품 {number}번의 향미 표현 목록을 확인해 주세요.")
         values = {key: record[key].strip() for key in text_fields}
         for key in ("recipe_url", "recipe_summary"):
             value = record.get(key, "")
@@ -122,7 +131,7 @@ def load_catalog(path: Path | None = None) -> list[Product]:
             raise ValueError(f"제품 {number}번의 식별자는 영문 소문자와 숫자, 붙임표로 입력해 주세요.")
         releases = _read_releases(record.get("releases", []), number)
         product = Product(**values, tags=tuple(tag.strip() for tag in tags), catalog_id=catalog_id,
-                          releases=releases)
+                          releases=releases, flavor_tags=tuple(tag.strip() for tag in flavor_tags))
         key = product.key
         if key in keys:
             raise ValueError(f"제품 {number}번의 식별자가 다른 제품과 중복됩니다.")
@@ -149,8 +158,11 @@ def _contains_term(text: str, term: str) -> bool:
 
 
 def _match_product(product: Product, terms: list[str]) -> tuple[bool, tuple[Release, ...]]:
+    if not terms:
+        return True, product.releases
     base = _release_search_text(" ".join((product.name, product.korean_name, product.producer,
-                                         product.country, product.category, product.evidence, *product.tags)))
+                                         product.country, product.category, product.evidence,
+                                         *product.search_tags)))
     remaining = [term for term in terms if not _contains_term(base, term)]
     if not remaining:
         return True, product.releases
@@ -202,30 +214,31 @@ def _tag_key(text: str) -> str:
 
 
 def match_preferences(products: list[Product], summaries: list[FlavorSummary]) -> list[PreferenceMatch]:
-    profiles = []
-    for summary in summaries:
+    profiles = defaultdict(list)
+    for index, summary in enumerate(summaries):
         signals = _preference_signals(summary)
         if signals:
-            profiles.append((_tag_key(summary.descriptor), summary, signals))
+            profiles[_tag_key(summary.descriptor)].append((index, summary, signals))
+    if not profiles:
+        return []
 
     groups: dict[str, list[PreferenceMatch]] = {
         "좋았던 표현 일치": [], "응답 함께 확인": [], "아쉬웠던 표현 일치": [],
     }
     for product in products:
-        tags = {_tag_key(tag) for tag in product.tags}
-        matched = []
-        responses = set()
-        for key, summary, signals in profiles:
-            if key in tags:
-                matched.append(summary)
-                responses.update(signals)
-        if not matched:
+        keys = {_tag_key(tag) for tag in product.flavor_tags}
+        hits = [hit for key in keys for hit in profiles.get(key, ())]
+        if not hits:
             continue
+        # Preserve the evidence order even when several spellings normalize to the same key.
+        hits.sort(key=lambda hit: hit[0])
+        matched = tuple(summary for _, summary, _ in hits)
+        responses = {signal for _, _, signals in hits for signal in signals}
         if responses == {"좋았음"}:
             label = "좋았던 표현 일치"
         elif responses == {"아쉬웠음"}:
             label = "아쉬웠던 표현 일치"
         else:
             label = "응답 함께 확인"
-        groups[label].append(PreferenceMatch(product, tuple(matched), label))
+        groups[label].append(PreferenceMatch(product, matched, label))
     return [item for group in groups.values() for item in group]

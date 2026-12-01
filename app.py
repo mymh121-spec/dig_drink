@@ -406,13 +406,18 @@ class CatalogDialog(tk.Toplevel):
                 self.detail.insert("end", "\n")
             self.detail.insert("end", "생산자가 공개한 내용\n", "heading")
             self.detail.insert("end", product.evidence)
-            self.detail.insert("end", "\n\n제품 검색어\n", "heading")
-            self.detail.insert("end", ", ".join(product.tags))
+            self.detail.insert("end", "\n\n취향 대조에 쓰는 향미\n", "heading")
+            self.detail.insert("end", ", ".join(product.flavor_tags) or "확인한 향미 표현 없음")
+            flavor_keys = {label_key(tag) for tag in product.flavor_tags}
+            other_tags = [tag for tag in product.tags if label_key(tag) not in flavor_keys]
+            if other_tags:
+                self.detail.insert("end", "\n\n그 밖의 제품 검색어\n", "heading")
+                self.detail.insert("end", ", ".join(other_tags))
             self.detail.insert("end", "\n\n출처\n", "heading")
             self.detail.insert("end", f"{product.url}\n확인일   {product.checked_on}")
         elif self.preference_mode.get():
             if self.summaries:
-                self.detail.insert("end", "현재 검색 조건에서 내 선호 표현과 일치하는 제품이 없습니다.")
+                self.detail.insert("end", "현재 검색 조건에서 생산자가 밝힌 향미와 내 선호 표현이 일치하는 제품을 찾지 못했습니다.")
             else:
                 self.detail.insert("end", "대조할 선호 응답이 없습니다. 시음 기록의 ‘향미 피드백’에 좋았거나 아쉬웠던 향미를 남겨 보세요.")
             self.detail.insert("end", "\n‘내 취향과 대조’를 끄면 일반 탐색으로 돌아갑니다.")
