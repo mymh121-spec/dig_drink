@@ -104,6 +104,18 @@ def _insert_recipe_version(db: sqlite3.Connection, item: RecipeVersion) -> None:
     )
 
 
+def _require_recipe_version(db: sqlite3.Connection, recipe_id: int, version: int) -> None:
+    found = db.execute("SELECT 1 FROM recipe_versions WHERE recipe_id=? AND version=?",
+                       (recipe_id, version)).fetchone()
+    if not found:
+        raise ValueError("저장된 레시피 버전을 찾을 수 없습니다.")
+
+
+def _require_tasting_note(db: sqlite3.Connection, note_id: int) -> None:
+    if not db.execute("SELECT 1 FROM notes WHERE id=?", (note_id,)).fetchone():
+        raise ValueError("시음 기록을 찾을 수 없습니다.")
+
+
 @dataclass(frozen=True)
 class Observation:
     descriptor: str
@@ -243,6 +255,15 @@ class Notebook:
                     PRIMARY KEY (recipe_id, version)
                 )
             """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS recipe_tastings (
+                    note_id INTEGER PRIMARY KEY REFERENCES notes(id),
+                    recipe_id INTEGER NOT NULL,
+                    version INTEGER NOT NULL,
+                    FOREIGN KEY (recipe_id, version) REFERENCES recipe_versions(recipe_id, version)
+                )
+            """)
+            db.execute("CREATE INDEX IF NOT EXISTS tastings_by_recipe_version ON recipe_tastings(recipe_id, version)")
 
     def create_recipe(self, product: "Product", draft: RecipeDraft) -> RecipeVersion:
         draft.validate()
@@ -291,6 +312,44 @@ class Notebook:
         with closing(sqlite3.connect(self.path)) as db:
             rows = db.execute(RECIPE_ROWS + "WHERE r.id=? ORDER BY v.version DESC", (recipe_id,))
             return [RecipeVersion.from_row(row) for row in rows]
+
+    def recipe_tastings(self, recipe_id: int, version: int) -> list[tuple[int, Note]]:
+        with closing(sqlite3.connect(self.path)) as db:
+            _require_recipe_version(db, recipe_id, version)
+            rows = db.execute(
+                "SELECT n.id, n.tasted_on, n.drink, n.body, n.edition, n.conditions "
+                "FROM recipe_tastings t JOIN notes n ON n.id=t.note_id "
+                "WHERE t.recipe_id=? AND t.version=? ORDER BY n.tasted_on DESC, n.id DESC",
+                (recipe_id, version),
+            )
+            return [(note_id, Note(*values)) for note_id, *values in rows]
+
+    def link_recipe_tasting(self, recipe_id: int, version: int, note_id: int) -> bool:
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("PRAGMA foreign_keys = ON")
+            db.execute("BEGIN IMMEDIATE")
+            _require_recipe_version(db, recipe_id, version)
+            _require_tasting_note(db, note_id)
+            linked = db.execute(
+                "SELECT recipe_id, version FROM recipe_tastings WHERE note_id=?", (note_id,),
+            ).fetchone()
+            if linked == (recipe_id, version):
+                return False
+            if linked is not None:
+                raise ValueError(f"레시피 {linked[0]}의 버전 {linked[1]}에 이미 연결된 시음입니다. "
+                                 "그 버전에서 연결을 해제한 뒤 다시 선택해 주세요.")
+            db.execute("INSERT INTO recipe_tastings (note_id, recipe_id, version) VALUES (?, ?, ?)",
+                       (note_id, recipe_id, version))
+            return True
+
+    def unlink_recipe_tasting(self, recipe_id: int, version: int, note_id: int) -> bool:
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            _require_recipe_version(db, recipe_id, version)
+            _require_tasting_note(db, note_id)
+            deleted = db.execute("DELETE FROM recipe_tastings WHERE note_id=? AND recipe_id=? AND version=?",
+                                 (note_id, recipe_id, version))
+            return deleted.rowcount == 1
 
     def save_interest(self, product: "Product", reason: str = "") -> tuple[int, bool]:
         with closing(sqlite3.connect(self.path)) as db, db:
@@ -387,8 +446,7 @@ class Notebook:
 
     def observations(self, note_id: int) -> list[tuple[int, Observation]]:
         with closing(sqlite3.connect(self.path)) as db:
-            if not db.execute("SELECT 1 FROM notes WHERE id=?", (note_id,)).fetchone():
-                raise ValueError("시음 기록을 찾을 수 없습니다.")
+            _require_tasting_note(db, note_id)
             rows = db.execute(
                 "SELECT id, descriptor, perceived, preference, source_text, source_url "
                 "FROM observations WHERE note_id=? ORDER BY id",

@@ -5,6 +5,7 @@ from tkinter import messagebox, ttk
 from urllib.parse import urlsplit
 
 from notebook import RecipeDraft
+from recipe_tasting_ui import RecipeTastingsDialog
 
 
 class RecipeDialog(tk.Toplevel):
@@ -68,6 +69,8 @@ class RecipeDialog(tk.Toplevel):
         self.save_button.pack(side="right", padx=(0, 6))
         self.source_button = ttk.Button(actions, text="생산자 원문 열기", command=self.open_source)
         self.source_button.pack(side="right", padx=(0, 6))
+        self.tastings_button = ttk.Button(actions, text="시음 결과", command=self.open_tastings, state="disabled")
+        self.tastings_button.pack(side="right", padx=(0, 6))
         if product:
             self.recipe_box.set("새 레시피")
             self.version_box.set("작성 중")
@@ -115,6 +118,10 @@ class RecipeDialog(tk.Toplevel):
             opened = False
         if not opened:
             self.status.set("브라우저를 열지 못했습니다. 출처 URL을 복사해 주세요.")
+
+    def open_tastings(self):
+        if self.version_index >= 0:
+            RecipeTastingsDialog(self, self.notebook, self.versions[self.version_index])
 
     def form_draft(self):
         return RecipeDraft(self.title_var.get().strip(), self.goal_var.get().strip(),
@@ -174,6 +181,7 @@ class RecipeDialog(tk.Toplevel):
         for entry in self.entries:
             entry.configure(state="normal" if index == 0 else "readonly")
         self.save_button.configure(state="normal" if index == 0 else "disabled")
+        self.tastings_button.configure(state="normal")
         self.status.set("" if index == 0 else "이전 버전을 읽고 있습니다.")
 
     def select_recipe(self, event):
@@ -217,5 +225,10 @@ class RecipeDialog(tk.Toplevel):
         self.status.set(f"버전 {version.version}을 저장했습니다." if changed else "이미 저장한 내용입니다.")
 
     def close(self):
+        child = self.grab_current()
+        if isinstance(child, RecipeTastingsDialog) and child.master is self:
+            child.lift()
+            child.focus_set()
+            return
         if self.can_leave():
             self.destroy()

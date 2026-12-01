@@ -736,9 +736,10 @@ class App:
 
     def close(self):
         dialog = self.root.grab_current()
-        if isinstance(dialog, (FeedbackDialog, RecipeDialog)):
-            dialog.lift()
-            dialog.focus_set()
+        if dialog is not None and dialog.winfo_toplevel() != self.root:
+            window = dialog.winfo_toplevel()
+            window.lift()
+            window.focus_set()
             return
         if self.can_leave():
             self.root.destroy()

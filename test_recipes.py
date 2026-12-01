@@ -118,6 +118,93 @@ class RecipeTests(unittest.TestCase):
         reopened = Notebook(legacy)
         self.assertEqual(reopened.search(), [(21, note)])
         self.assertEqual(reopened.recipes(), [created])
+        self.assertEqual(reopened.recipe_tastings(created.recipe_id, 1), [])
+        self.assertTrue(reopened.link_recipe_tasting(created.recipe_id, 1, 21))
+        self.assertEqual(Notebook(legacy).recipe_tastings(created.recipe_id, 1), [(21, note)])
+
+    def test_version_tastings_keep_independent_sorted_notes_and_live_edits(self):
+        first = self.notebook.create_recipe(self.product, self.draft)
+        recipe_id = first.recipe_id
+        note = Note("2026-11-02", self.product.korean_name, "포근한 향", "배치 1", "식전")
+        morning = self.notebook.save(note)
+        afternoon = self.notebook.save(note)
+        older = replace(note, tasted_on="2026-10", body="약한 향")
+        older_id = self.notebook.save(older)
+        for note_id in (afternoon, morning, older_id):
+            self.assertIs(self.notebook.link_recipe_tasting(recipe_id, 1, note_id), True)
+        self.assertIs(self.notebook.link_recipe_tasting(recipe_id, 1, afternoon), False)
+
+        second = self.notebook.revise_recipe(recipe_id, 1, replace(self.draft, plan="사과 향 비교"))
+        self.assertEqual(self.notebook.recipe_tastings(recipe_id, 2), [])
+        new_batch = replace(note, edition="배치 2", body="사과 향이 길다.")
+        new_id = self.notebook.save(new_batch)
+        self.notebook.link_recipe_tasting(recipe_id, 2, new_id)
+        edited = replace(note, body="온도가 올라가니 향이 진해졌다.", conditions="실온")
+        self.notebook.save(edited, afternoon)
+
+        reopened = Notebook(self.path)
+        self.assertEqual(reopened.recipe_tastings(recipe_id, 1),
+                         [(afternoon, edited), (morning, note), (older_id, older)])
+        self.assertEqual(reopened.recipe_tastings(recipe_id, 2), [(new_id, new_batch)])
+        self.assertEqual(reopened.recipe_versions(recipe_id), [second, first])
+
+    def test_reassignment_requires_unlinking_exact_original_association(self):
+        first = self.notebook.create_recipe(self.product, self.draft)
+        second = self.notebook.revise_recipe(first.recipe_id, 1, replace(self.draft, plan="질감 비교"))
+        separate = self.notebook.create_recipe(self.product, self.draft)
+        note = Note("2026-11-01", "시연용 시험 배치", "사과 껍질 향")
+        note_id = self.notebook.save(note)
+        self.notebook.link_recipe_tasting(first.recipe_id, 1, note_id)
+
+        for recipe_id, version in ((first.recipe_id, 2), (separate.recipe_id, 1)):
+            with self.subTest(recipe_id=recipe_id, version=version):
+                with self.assertRaises(ValueError):
+                    self.notebook.link_recipe_tasting(recipe_id, version, note_id)
+                self.assertIs(self.notebook.unlink_recipe_tasting(recipe_id, version, note_id), False)
+        self.assertEqual(self.notebook.recipe_tastings(first.recipe_id, 1), [(note_id, note)])
+        self.assertIs(self.notebook.unlink_recipe_tasting(first.recipe_id, 1, note_id), True)
+        self.assertIs(self.notebook.unlink_recipe_tasting(first.recipe_id, 1, note_id), False)
+        self.assertEqual(self.notebook.search(), [(note_id, note)])
+        self.assertIs(self.notebook.link_recipe_tasting(separate.recipe_id, 1, note_id), True)
+        self.assertEqual(self.notebook.recipe_tastings(first.recipe_id, 1), [])
+        self.assertEqual(self.notebook.recipe_tastings(separate.recipe_id, 1), [(note_id, note)])
+        self.assertEqual(self.notebook.recipe_versions(first.recipe_id), [second, first])
+        self.assertEqual(self.notebook.recipe_versions(separate.recipe_id), [separate])
+
+    def test_invalid_tasting_or_version_ids_preserve_valid_association(self):
+        first = self.notebook.create_recipe(self.product, self.draft)
+        note = Note("2026-05", "가상 에일", "부드럽다.")
+        note_id = self.notebook.save(note)
+        self.notebook.link_recipe_tasting(first.recipe_id, 1, note_id)
+        for operation in (self.notebook.link_recipe_tasting, self.notebook.unlink_recipe_tasting):
+            for args in ((first.recipe_id + 100, 1, note_id),
+                         (first.recipe_id, 10, note_id), (first.recipe_id, 1, note_id + 100)):
+                with self.subTest(operation=operation.__name__, args=args), self.assertRaises(ValueError):
+                    operation(*args)
+        self.assertEqual(self.notebook.recipe_tastings(first.recipe_id, 1), [(note_id, note)])
+
+    def test_competing_links_to_different_versions_allow_one_winner(self):
+        first = self.notebook.create_recipe(self.product, self.draft)
+        self.notebook.revise_recipe(first.recipe_id, 1, replace(self.draft, plan="다시 시음"))
+        note = Note("2026-11-03", "가상 에일", "솔잎 향")
+        note_id = self.notebook.save(note)
+        peers = [Notebook(self.path), Notebook(self.path)]
+        ready = Barrier(2)
+
+        def link_from_window(window, version):
+            ready.wait(timeout=10)
+            try:
+                return window.link_recipe_tasting(first.recipe_id, version, note_id)
+            except ValueError:
+                return "conflict"
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(link_from_window, peer, version) for version, peer in enumerate(peers, 1)]
+            results = [future.result(timeout=15) for future in futures]
+        self.assertCountEqual(results, [True, "conflict"])
+        for version, result in enumerate(results, 1):
+            expected = [(note_id, note)] if result is True else []
+            self.assertEqual(self.notebook.recipe_tastings(first.recipe_id, version), expected)
 
 
 if __name__ == "__main__":
