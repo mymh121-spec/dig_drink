@@ -7,7 +7,7 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from notebook import FlavorSummary, label_key, search_key
+from notebook import FlavorSummary, Observation, label_key, search_key
 
 
 @dataclass(frozen=True)
@@ -48,6 +48,13 @@ class Product:
     @property
     def search_tags(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys(self.tags + self.flavor_tags))
+
+    def reference_observation(self, descriptor: str) -> Observation:
+        if descriptor not in self.flavor_tags:
+            raise ValueError("이 제품의 생산자 설명에서 확인한 향미를 선택해 주세요.")
+        source_text = (f"{self.evidence} [{self.producer} · {self.name} · "
+                       f"제품 설명 요약 · {self.checked_on} 확인]")
+        return Observation(descriptor, source_text=source_text, source_url=self.url)
 
 
 def _validate_address(address: str, context: str) -> None:

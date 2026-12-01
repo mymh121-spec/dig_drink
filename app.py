@@ -81,11 +81,12 @@ def show_flavor_summary(root, rows, *, title="내 향미 경향"):
 
 
 class FeedbackDialog(tk.Toplevel):
-    def __init__(self, root, notebook, note_id, note, records, on_save=None):
+    def __init__(self, root, notebook, note_id, note, records, on_save=None, *, reference_product=None):
         super().__init__(root)
         self.notebook = notebook
         self.note_id = note_id
         self.on_save = on_save
+        self.reference_product = reference_product
         self.records = dict(records)
         self.title(f"{note.drink} · {note.tasted_on} · 향미 피드백")
         self.transient(root)
@@ -137,7 +138,7 @@ class FeedbackDialog(tk.Toplevel):
             control.grid(row=row, column=1, sticky="ew", pady=2)
 
         public = ttk.LabelFrame(form, text="비교할 공개 시음 자료 (선택)", padding=8)
-        public.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        public.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(8, 0))
         public.columnconfigure(1, weight=1)
         for row, (name, label) in enumerate((
             ("source_text", "자료에 나온 향미 표현"), ("source_url", "출처 URL"),
@@ -146,8 +147,33 @@ class FeedbackDialog(tk.Toplevel):
             ttk.Label(public, text=label).grid(row=row, column=0, sticky="w", padx=(0, 10))
             ttk.Entry(public, textvariable=field).grid(row=row, column=1, sticky="ew", pady=2)
 
+        if reference_product is not None and reference_product.flavor_tags:
+            source = ttk.LabelFrame(form, text="관심 제품에 연결된 생산자 자료", padding=8)
+            source.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+            source.columnconfigure(0, weight=1)
+            name = reference_product.korean_name or reference_product.name
+            ttk.Label(source, text=f"{name} · 제품 전체 설명 · 확인일 {reference_product.checked_on}").grid(
+                row=0, column=0, columnspan=2, sticky="w"
+            )
+            summary = tk.Text(source, height=3, width=1, wrap="word", font=("맑은 고딕", 10))
+            summary_scroll = ttk.Scrollbar(source, orient="vertical", command=summary.yview)
+            summary.configure(yscrollcommand=summary_scroll.set)
+            summary.grid(row=1, column=0, sticky="ew", pady=4)
+            summary_scroll.grid(row=1, column=1, sticky="ns", pady=4)
+            summary.insert("1.0", reference_product.evidence)
+            summary.configure(state="disabled")
+            choices = ttk.Frame(source)
+            choices.grid(row=2, column=0, columnspan=2, sticky="ew")
+            self.producer_selector = ttk.Combobox(choices, state="readonly", values=reference_product.flavor_tags)
+            self.producer_selector.pack(side="left", fill="x", expand=True)
+            self.producer_selector.current(0)
+            ttk.Button(choices, text="생산자 표현으로 피드백", command=self.use_producer_phrase).pack(
+                side="left", padx=(6, 0)
+            )
+            self.minsize(560, 550)
+
         actions = ttk.Frame(form)
-        actions.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        actions.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(10, 0))
         self.status = tk.StringVar(self)
         ttk.Label(actions, textvariable=self.status).pack(side="left")
         ttk.Button(actions, text="닫기", command=self.close).pack(side="right")
@@ -165,6 +191,7 @@ class FeedbackDialog(tk.Toplevel):
 
     def load(self, item_id):
         self.item_id = item_id
+        self.producer_draft = None
         self.saved = self.records[item_id] if item_id is not None else Observation("")
         self.restore_selection()
         for name, field in self.fields.items():
@@ -223,6 +250,31 @@ class FeedbackDialog(tk.Toplevel):
             self.load(None)
             self.fields["descriptor"].set(phrase)
             self.status.set("선택한 표현을 옮겼습니다. 응답을 고른 뒤 저장해 주세요.")
+        self.descriptor_entry.focus_set()
+
+    def use_producer_phrase(self):
+        try:
+            reference = self.reference_product.reference_observation(self.producer_selector.get())
+        except ValueError as error:
+            self.status.set(str(error))
+            return
+        identity = (label_key(reference.descriptor), reference.source_url)
+        matches = [item_id for item_id, item in self.records.items()
+                   if (label_key(item.descriptor), item.source_url) == identity]
+        if self.item_id in matches or self.producer_draft == identity:
+            self.status.set("이 생산자 표현의 피드백이 열려 있습니다.")
+            return
+        if not self.can_leave():
+            return
+        if matches:
+            self.load(max(matches))
+            self.status.set("같은 생산자 출처에 저장한 피드백을 열었습니다.")
+        else:
+            self.load(None)
+            self.producer_draft = identity
+            for name, field in self.fields.items():
+                field.set(getattr(reference, name))
+            self.status.set("생산자 표현과 출처를 옮겼습니다. 내 응답을 입력해 저장하세요.")
         self.descriptor_entry.focus_set()
 
     def save(self):
@@ -735,11 +787,20 @@ class App:
         if self.open_id is None:
             return
         try:
-            records = self.notebook.observations(self.open_id)
+            records, key = self.notebook.tasting_feedback(self.open_id)
         except (ValueError, sqlite3.Error) as error:
             self.status.set(f"향미 피드백을 읽지 못했습니다. {error}")
             return
-        FeedbackDialog(self.root, self.notebook, self.open_id, self.open_note, records, on_save=self.refresh)
+        reference_product = None
+        try:
+            if key:
+                reference_product = next((product for product in load_catalog() if product.key == key), None)
+                if reference_product is None:
+                    self.status.set("연결한 제품을 현재 제품 자료에서 찾지 못했습니다. 향미 피드백은 직접 작성할 수 있습니다.")
+        except (OSError, ValueError) as error:
+            self.status.set(f"연결된 생산자 자료를 읽지 못했습니다. {error}")
+        FeedbackDialog(self.root, self.notebook, self.open_id, self.open_note, records, on_save=self.refresh,
+                       reference_product=reference_product)
 
     def flavor_summary(self):
         try:

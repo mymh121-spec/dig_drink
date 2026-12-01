@@ -584,15 +584,24 @@ class Notebook:
             ))
         return comparison
 
-    def observations(self, note_id: int) -> list[tuple[int, Observation]]:
+    def tasting_feedback(self, note_id: int) -> tuple[list[tuple[int, Observation]], str | None]:
         with closing(sqlite3.connect(self.path)) as db:
-            _require_tasting_note(db, note_id)
             rows = db.execute(
-                "SELECT id, descriptor, perceived, preference, source_text, source_url "
-                "FROM observations WHERE note_id=? ORDER BY id",
-                (note_id,),
+                """SELECT i.product_key, o.id, o.descriptor, o.perceived, o.preference, o.source_text, o.source_url
+                   FROM notes n
+                   LEFT JOIN interest_tastings t ON t.note_id=n.id
+                   LEFT JOIN interests i ON i.id=t.interest_id
+                   LEFT JOIN observations o ON o.note_id=n.id
+                   WHERE n.id=? ORDER BY o.id""", (note_id,),
             ).fetchall()
-        return [(row_id, Observation(*values)) for row_id, *values in rows]
+        if not rows:
+            raise ValueError("시음 기록을 찾을 수 없습니다.")
+        records = [(row_id, Observation(*values)) for _, row_id, *values in rows if row_id is not None]
+        return records, rows[0][0]
+
+    def observations(self, note_id: int) -> list[tuple[int, Observation]]:
+        records, _ = self.tasting_feedback(note_id)
+        return records
 
     def save_observation(self, note_id: int, observation: Observation,
                          observation_id: int | None = None) -> int:

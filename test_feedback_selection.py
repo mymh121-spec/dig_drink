@@ -1,10 +1,11 @@
 import unittest
-from dataclasses import fields
+from dataclasses import fields, replace
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from app import FeedbackDialog
+from catalog import Product
 from notebook import Observation
 
 
@@ -92,6 +93,61 @@ class FeedbackSelectionTests(unittest.TestCase):
                 self.dialog.load.assert_not_called()
                 self.assertEqual(self.dialog.item_id, 3)
                 self.assertEqual(self.dialog.form_value(), before)
+
+    def prepare_producer_phrase(self):
+        self.dialog.reference_product = Product(
+            name="Fictional Juniper", korean_name="가상 진", producer="가상 증류소",
+            country="핀란드", category="진", evidence="시연용 생산자 설명", tags=("호밀",),
+            url="https://example.org/distillery", checked_on="2026-08-12", flavor_tags=("기존 향",),
+        )
+        self.dialog.producer_selector = Field()
+        self.dialog.producer_selector.set("기존 향")
+        return self.dialog.reference_product.reference_observation("기존 향")
+
+    def test_producer_phrase_creates_unassessed_draft_without_overwriting_other_source(self):
+        reference = self.prepare_producer_phrase()
+        stored = self.dialog.records.copy()
+        FeedbackDialog.use_producer_phrase(self.dialog)
+        self.dialog.load.assert_called_once_with(None)
+        self.assertIsNone(self.dialog.item_id)
+        self.assertEqual(self.dialog.form_value(), reference)
+        self.assertEqual((self.dialog.fields["perceived"].get(), self.dialog.fields["preference"].get()),
+                         ("미평가", "미평가"))
+        self.assertNotEqual(reference.source_url, self.original.source_url)
+        self.assertEqual(self.dialog.records, stored)
+        self.dialog.save.assert_not_called()
+        self.dialog.notebook.save_observation.assert_not_called()
+
+    def test_selecting_same_producer_draft_again_keeps_unsaved_feedback_and_source_edits(self):
+        self.prepare_producer_phrase()
+        FeedbackDialog.use_producer_phrase(self.dialog)
+        self.dialog.fields["preference"].set("아쉬웠음")
+        self.dialog.fields["source_text"].set("작성 중인 출처 메모")
+        before = self.dialog.form_value()
+        self.dialog.load.reset_mock()
+        FeedbackDialog.use_producer_phrase(self.dialog)
+        self.assertEqual(self.dialog.form_value(), before)
+        self.dialog.load.assert_not_called()
+        self.confirm.assert_not_called()
+
+    def test_cancel_keeps_draft_then_confirm_opens_latest_stored_producer_snapshot(self):
+        reference = self.prepare_producer_phrase()
+        previous = replace(reference, source_text="예전 출처 문장")
+        latest = replace(previous, source_text="지난 시음 당시의 출처 문장", preference="중립")
+        self.dialog.records.update({44: latest, 41: previous})
+        self.dialog.fields["perceived"].set("잘 모르겠음")
+        before = self.dialog.form_value()
+        FeedbackDialog.use_producer_phrase(self.dialog)
+        self.confirm.assert_called_once()
+        self.assertEqual(self.dialog.item_id, 3)
+        self.assertEqual(self.dialog.form_value(), before)
+        self.dialog.load.assert_not_called()
+
+        self.confirm.return_value = True
+        FeedbackDialog.use_producer_phrase(self.dialog)
+        self.dialog.load.assert_called_once_with(44)
+        self.assertEqual(self.dialog.form_value(), latest)
+        self.dialog.notebook.save_observation.assert_not_called()
 
 
 if __name__ == "__main__":

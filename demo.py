@@ -24,7 +24,11 @@ def demo_notebook() -> Iterator[Notebook]:
 
     with TemporaryDirectory(prefix="dig_drink_demo_", dir=temp_root) as directory:
         book = Notebook(Path(directory) / "demo.sqlite3")
-        book.save_interest(product, "감귤과 솔향을 함께 묘사한 맥주를 마셔 보고 싶다.")
+        interest_id, _ = book.save_interest(product, "감귤과 솔향을 함께 묘사한 맥주를 마셔 보고 싶다.")
+        book.save(Note(
+            "2026-05-02", product.korean_name, "첫 모금을 마신 뒤, 잔을 잠시 두고 향을 다시 맡았다.",
+            conditions="식사 전, 작은 잔",
+        ), interest_id=interest_id)
         first = book.create_recipe(product, RecipeDraft(
             "가상 물결 에일", "잔을 들었을 때 감귤 향이 먼저 나면 좋겠다.",
             "공개 배합을 참고한 첫 배치에서 감귤 향과 솔향을 따로 기록한다.",

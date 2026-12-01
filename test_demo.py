@@ -85,7 +85,11 @@ class DemoTests(unittest.TestCase):
             self.assertTrue(any(item.label == "응답 함께 확인" and
                                 {"감귤", "솔향"} <= {profile.descriptor for profile in item.matches}
                                 for item in matches))
-            self.assertTrue(any(interest.reason.strip() for interest in demo.interests()))
+            interest = next(i for i in demo.interests() if i.product_key == "id:sierra-nevada-pale-ale")
+            self.assertTrue(interest.reason.strip())
+            linked_id = next(note_id for note_id, note in demo.interest_tastings(interest.id)
+                             if note.tasted_on == "2026-05-02")
+            self.assertEqual(demo.tasting_feedback(linked_id), ([], interest.product_key))
             self.assertTrue(any(
                 len(versions) >= 2 and any(demo.recipe_tastings(version.recipe_id, version.version)
                                            for version in versions)
