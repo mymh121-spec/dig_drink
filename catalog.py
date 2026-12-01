@@ -6,7 +6,7 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from notebook import label_key, search_key
+from notebook import FlavorSummary, label_key, search_key
 
 
 @dataclass(frozen=True)
@@ -101,3 +101,53 @@ def search_products(products: list[Product], query: str = "", country: str = "",
         if all(term in searchable for term in terms):
             matches.append(product)
     return matches
+
+
+@dataclass(frozen=True)
+class PreferenceMatch:
+    product: Product
+    matches: tuple[FlavorSummary, ...]
+    label: str
+
+
+def _preference_signals(summary: FlavorSummary) -> set[str]:
+    return {answer for answer in ("좋았음", "아쉬웠음", "응답 혼재")
+            if summary.preference_counts.get(answer, 0) > 0}
+
+
+def has_preference(summary: FlavorSummary) -> bool:
+    return bool(_preference_signals(summary))
+
+
+def _tag_key(text: str) -> str:
+    return " ".join(catalog_key(text).split())
+
+
+def match_preferences(products: list[Product], summaries: list[FlavorSummary]) -> list[PreferenceMatch]:
+    profiles = []
+    for summary in summaries:
+        signals = _preference_signals(summary)
+        if signals:
+            profiles.append((_tag_key(summary.descriptor), summary, signals))
+
+    groups: dict[str, list[PreferenceMatch]] = {
+        "좋았던 표현 일치": [], "응답 함께 확인": [], "아쉬웠던 표현 일치": [],
+    }
+    for product in products:
+        tags = {_tag_key(tag) for tag in product.tags}
+        matched = []
+        responses = set()
+        for key, summary, signals in profiles:
+            if key in tags:
+                matched.append(summary)
+                responses.update(signals)
+        if not matched:
+            continue
+        if responses == {"좋았음"}:
+            label = "좋았던 표현 일치"
+        elif responses == {"아쉬웠음"}:
+            label = "아쉬웠던 표현 일치"
+        else:
+            label = "응답 함께 확인"
+        groups[label].append(PreferenceMatch(product, tuple(matched), label))
+    return [item for group in groups.values() for item in group]

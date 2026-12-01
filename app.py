@@ -5,7 +5,7 @@ from datetime import date
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from catalog import load_catalog, search_products
+from catalog import has_preference, load_catalog, match_preferences, search_products
 from notebook import PERCEPTION, PREFERENCE, Note, Notebook, Observation, local_database
 from recipe_ui import RecipeDialog
 
@@ -72,9 +72,9 @@ def show_comparison(root: tk.Tk, current: Note, others: list[tuple[int, Note]]):
     selector.focus_set()
 
 
-def show_flavor_summary(root, rows):
+def show_flavor_summary(root, rows, *, title="내 향미 경향"):
     window = tk.Toplevel(root)
-    window.title("내 향미 경향")
+    window.title(title)
     window.transient(root)
     window.bind("<Escape>", lambda event: window.destroy())
     frame = ttk.Frame(window, padding=14)
@@ -285,6 +285,8 @@ class CatalogDialog(tk.Toplevel):
         self.bind("<Escape>", lambda event: self.destroy())
         self.products = products
         self.notebook = notebook
+        self.preference_mode = tk.BooleanVar(self, False)
+        self.summaries = []
         frame = ttk.Frame(self, padding=14)
         frame.pack(fill="both", expand=True)
         filters = ttk.Frame(frame)
@@ -304,9 +306,13 @@ class CatalogDialog(tk.Toplevel):
         ttk.Button(filters, text="초기화", command=self.reset).grid(row=1, column=3)
         self.country.bind("<<ComboboxSelected>>", self.refresh)
         self.category.bind("<<ComboboxSelected>>", self.refresh)
+        shortcuts = ttk.Frame(frame)
+        shortcuts.pack(fill="x", pady=(8, 0))
+        self.compare_button = ttk.Checkbutton(shortcuts, text="내 취향과 대조", variable=self.preference_mode,
+                                              command=self.toggle_preferences)
+        self.compare_button.pack(side="left", padx=(0, 12))
+        self.evidence_button = ttk.Button(shortcuts, text="내 시음 근거", command=self.open_evidence)
         if favorites:
-            shortcuts = ttk.Frame(frame)
-            shortcuts.pack(fill="x", pady=(8, 0))
             ttk.Label(shortcuts, text="좋았던 향미로 검색").pack(side="left", padx=(0, 6))
             picker = ttk.Combobox(shortcuts, values=favorites, state="readonly")
             picker.pack(side="left")
@@ -351,14 +357,39 @@ class CatalogDialog(tk.Toplevel):
         self.category.current(0)
         self.query.set("")
 
+    def toggle_preferences(self):
+        if self.preference_mode.get():
+            try:
+                self.summaries = [row for row in self.notebook.flavor_summary() if has_preference(row)]
+            except sqlite3.Error as error:
+                self.preference_mode.set(False)
+                self.summaries = []
+                self.evidence_button.pack_forget()
+                self.refresh()
+                self.status.set(f"내 선호 기록을 읽지 못했습니다. {error}")
+                return
+            self.evidence_button.pack(side="right")
+        else:
+            self.summaries = []
+            self.evidence_button.pack_forget()
+        self.refresh()
+
     def refresh(self, *_):
-        self.matches = search_products(
+        filtered = search_products(
             self.products, self.query.get(), self.country.get() if self.country.current() > 0 else "",
             self.category.get() if self.category.current() > 0 else "",
         )
         self.listing.delete(0, "end")
-        for product in self.matches:
-            self.listing.insert("end", product.korean_name or product.name)
+        if self.preference_mode.get():
+            self.preference_matches = match_preferences(filtered, self.summaries)
+            self.matches = [row.product for row in self.preference_matches]
+            for row in self.preference_matches:
+                self.listing.insert("end", f"{row.product.korean_name or row.product.name} · {row.label}")
+        else:
+            self.preference_matches = []
+            self.matches = filtered
+            for product in self.matches:
+                self.listing.insert("end", product.korean_name or product.name)
         if self.matches:
             self.listing.selection_set(0)
         self.status.set(f"제품 {len(self.matches)}개")
@@ -369,24 +400,44 @@ class CatalogDialog(tk.Toplevel):
         self.source.configure(state="normal" if selected else "disabled")
         self.interest_button.configure(state="normal" if selected else "disabled")
         self.recipe_button.configure(state="normal" if selected else "disabled")
+        self.evidence_button.configure(state="normal" if selected and self.preference_matches else "disabled")
         self.detail.configure(state="normal")
         self.detail.delete("1.0", "end")
         if selected:
             product = self.matches[selected[0]]
             self.detail.insert("end", product.name + "\n", "heading")
             self.detail.insert("end", f"{product.korean_name}\n{product.producer} · {product.country} · {product.category}\n\n")
+            if self.preference_matches:
+                row = self.preference_matches[selected[0]]
+                self.detail.insert("end", row.label + "\n", "heading")
+                for summary in row.matches:
+                    counts = " · ".join(f"{label} {count}회" for label, count in summary.preference_counts.items())
+                    self.detail.insert("end", f"{summary.descriptor}   {counts}\n")
+                self.detail.insert("end", "\n")
             self.detail.insert("end", "생산자가 공개한 내용\n", "heading")
             self.detail.insert("end", product.evidence)
             self.detail.insert("end", "\n\n제품 검색어\n", "heading")
             self.detail.insert("end", ", ".join(product.tags))
             self.detail.insert("end", "\n\n출처\n", "heading")
             self.detail.insert("end", f"{product.url}\n확인일   {product.checked_on}")
+        elif self.preference_mode.get():
+            if self.summaries:
+                self.detail.insert("end", "현재 검색 조건에서 내 선호 표현과 일치하는 제품이 없습니다.")
+            else:
+                self.detail.insert("end", "대조할 선호 응답이 없습니다. 시음 기록의 ‘향미 피드백’에 좋았거나 아쉬웠던 향미를 남겨 보세요.")
+            self.detail.insert("end", "\n‘내 취향과 대조’를 끄면 일반 탐색으로 돌아갑니다.")
         elif self.products:
             self.detail.insert("end", "조건에 맞는 제품이 없습니다. 검색어나 필터를 바꿔 보세요.")
         else:
             self.detail.insert("end", "탐색할 제품 자료가 아직 없습니다.")
         self.detail.configure(state="disabled")
         self.detail.yview_moveto(0)
+
+    def open_evidence(self):
+        selected = self.listing.curselection()
+        if selected and self.preference_matches:
+            row = self.preference_matches[selected[0]]
+            show_flavor_summary(self, row.matches, title=f"{row.product.korean_name} · 내 시음 근거")
 
     def open_source(self):
         selected = self.listing.curselection()

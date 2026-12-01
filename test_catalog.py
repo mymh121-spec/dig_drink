@@ -4,7 +4,8 @@ import unittest
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from catalog import Product, load_catalog, search_products
+from catalog import Product, load_catalog, match_preferences, search_products
+from notebook import FlavorSummary, Note, Notebook, Observation
 
 
 class CatalogTests(unittest.TestCase):
@@ -118,6 +119,72 @@ class CatalogTests(unittest.TestCase):
         for query in ("only-in-url", "example.org", "2026-11-09"):
             with self.subTest(query=query):
                 self.assertEqual(search_products(self.products, query), [])
+
+    def test_preference_match_uses_exact_normalized_tags_and_counts_each_summary_once(self):
+        profile = FlavorSummary("  Ｃafé   Rose  ", (), {}, {"좋았음": 2})
+        tagged = replace(self.gin, tags=("Cafe\tRose", "CAFÉ ROSE"))
+        text_only = replace(self.beer, name="Cafe Rose", korean_name="Café Rose",
+                            evidence="Cafe Rose", recipe_summary="Cafe Rose", tags=("Cafe Rosehip",))
+        short = replace(self.other_gin, tags=("Rose", "Cafe"))
+        results = match_preferences([text_only, tagged, short], [profile])
+        self.assertEqual([item.product for item in results], [tagged])
+        [match] = results
+        self.assertEqual(match.label, "좋았던 표현 일치")
+        self.assertEqual(match.matches, (profile,))
+
+    def test_perception_and_neutral_ratings_do_not_become_preferences(self):
+        profiles = [
+            FlavorSummary("솔잎", (), {"느꼈음": 4, "응답 혼재": 2}, {"미평가": 6}),
+            FlavorSummary("귤껍질", (), {"못 느꼈음": 1}, {"중립": 1}),
+            FlavorSummary("후추", (), {"잘 모르겠음": 1}, {}),
+        ]
+        self.assertEqual(match_preferences(self.products, profiles), [])
+        self.assertEqual(match_preferences(self.products, []), [])
+
+    def test_signed_evidence_partitions_products_stably(self):
+        liked = FlavorSummary("귤껍질", (), {}, {"좋았음": 3, "중립": 1})
+        disliked = FlavorSummary("후추", (), {}, {"아쉬웠음": 1, "미평가": 1})
+        within_tasting = FlavorSummary("허브", (), {}, {"응답 혼재": 1})
+        across_tastings = FlavorSummary("솔잎", (), {}, {"좋았음": 2, "아쉬웠음": 1})
+        profiles = [liked, disliked, within_tasting, across_tastings]
+        rows = [
+            replace(self.gin, name="N2", tags=("후추",)),
+            replace(self.gin, name="M3", tags=("솔잎",)),
+            replace(self.gin, name="P2", tags=("귤껍질",)),
+            replace(self.gin, name="M2", tags=("허브",)),
+            replace(self.gin, name="N1", tags=("후추",)),
+            replace(self.gin, name="M1", tags=("후추", "귤껍질")),
+            replace(self.gin, name="P1", tags=("귤껍질",)),
+        ]
+        matches = match_preferences(rows, profiles)
+        self.assertEqual([(item.product.name, item.label) for item in matches], [
+            ("P2", "좋았던 표현 일치"), ("P1", "좋았던 표현 일치"),
+            ("M3", "응답 함께 확인"), ("M2", "응답 함께 확인"), ("M1", "응답 함께 확인"),
+            ("N2", "아쉬웠던 표현 일치"), ("N1", "아쉬웠던 표현 일치"),
+        ])
+        combined = next(item for item in matches if item.product.name == "M1")
+        self.assertCountEqual(combined.matches, [liked, disliked])
+
+    def test_tasting_preference_edit_refreshes_label_and_preserves_context_and_reference(self):
+        notebook = Notebook(self.path.with_name("test.sqlite3"))
+        note = Note("2026-08", "가상 모래 진", "감귤이 먼저 느껴졌다.", "배치 A", "실온")
+        note_id = notebook.save(note)
+        feedback = Observation("귤껍질", "느꼈음", "좋았음", "후추 향을 언급한 시연용 후기",
+                               "https://example.org/review")
+        feedback_id = notebook.save_observation(note_id, feedback)
+        [before] = match_preferences(self.products, notebook.flavor_summary())
+        self.assertEqual((before.product, before.label), (self.gin, "좋았던 표현 일치"))
+        revised = replace(feedback, preference="아쉬웠음")
+        notebook.save_observation(note_id, revised, feedback_id)
+
+        original = notebook.flavor_summary()
+        [after] = match_preferences(self.products, original)
+        self.assertEqual((after.product, after.label), (self.gin, "아쉬웠던 표현 일치"))
+        self.assertEqual(after.matches, tuple(original))
+        [profile] = after.matches
+        self.assertEqual(profile.preference_counts, {"아쉬웠음": 1})
+        [evidence] = profile.tastings
+        self.assertEqual((evidence.note_id, evidence.note, evidence.observations), (note_id, note, (revised,)))
 
 
 if __name__ == "__main__":
