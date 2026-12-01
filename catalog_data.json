@@ -1,0 +1,76 @@
+[
+  {
+    "catalog_id": "kyro-gin",
+    "name": "Kyrö Gin",
+    "korean_name": "퀴뢰 진",
+    "producer": "Kyrö Distillery Company",
+    "country": "핀란드",
+    "category": "진",
+    "evidence": "핀란드산 호밀을 바탕으로 자작나무 잎을 사용한 진이다. 증류소는 향에서 은은한 감귤류와 주니퍼를 느낄 수 있다고 설명한다.",
+    "tags": ["호밀", "rye", "자작나무 잎", "birch leaves", "감귤", "시트러스", "citrus", "주니퍼", "juniper"],
+    "url": "https://kyrodistillery.com/products/kyro-gin",
+    "checked_on": "2026-12-01"
+  },
+  {
+    "catalog_id": "giffard-cassis-anjou",
+    "name": "Crème de Cassis d'Anjou",
+    "korean_name": "지파르 크렘 드 카시스 당주",
+    "producer": "Giffard",
+    "country": "프랑스",
+    "category": "리큐르",
+    "evidence": "루아르 계곡에서 수확한 블랙커런트를 우려 만든 리큐르다. 지파르는 향에서 약한 후추 느낌이 나고 입안에서는 과실의 산미와 은은한 끝맛의 쌉쌀함이 드러난다고 설명한다.",
+    "tags": ["블랙커런트", "카시스", "blackcurrant", "cassis", "후추", "pepper", "산미", "쌉쌀함", "bitterness"],
+    "url": "https://www.giffard.com/en/cremes-de-fruits/417-blackcurrant-liqueur-creme-de-cassis-d-anjou.html",
+    "checked_on": "2026-12-01"
+  },
+  {
+    "catalog_id": "sierra-nevada-pale-ale",
+    "name": "Sierra Nevada Pale Ale",
+    "korean_name": "시에라 네바다 페일 에일",
+    "producer": "Sierra Nevada Brewing Co.",
+    "country": "미국",
+    "category": "맥주",
+    "evidence": "캐스케이드 홉과 캐러멜 맥아를 사용한 페일 에일이다. 양조사는 소나무와 감귤류를 떠올리게 하는 향을 이 맥주의 특징으로 꼽는다.",
+    "tags": ["캐스케이드 홉", "cascade hops", "캐러멜 맥아", "caramel malt", "소나무", "솔향", "pine", "감귤", "시트러스", "citrus"],
+    "url": "https://sierranevada.com/brews/pale-ale",
+    "recipe_url": "https://sierranevada.com/blog/our-beer/pale-ale-homebrew-recipe",
+    "recipe_summary": "양조사가 공개한 홈브루 레시피는 미국식 5갤런 분량이다. 두줄보리 페일 맥아와 캐러멜 맥아를 배합하고 캐스케이드 홉을 사용한다.",
+    "checked_on": "2026-12-01"
+  },
+  {
+    "catalog_id": "greater-than-london-dry",
+    "name": "Greater Than London Dry Gin",
+    "korean_name": "그레이터 댄 런던 드라이 진",
+    "producer": "Nao Spirits",
+    "country": "인도",
+    "category": "진",
+    "evidence": "나오 스피리츠의 시음 노트에는 주니퍼와 레몬 껍질 향이 나온다. 혀끝에서는 펜넬의 단맛을, 마신 뒤에는 생강을 연상시키는 알싸함을 묘사한다.",
+    "tags": ["주니퍼", "juniper", "레몬 껍질", "lemon peel", "펜넬", "회향", "fennel", "생강", "ginger"],
+    "url": "https://naospirits.com/",
+    "checked_on": "2026-12-01"
+  },
+  {
+    "catalog_id": "great-leap-honey-ma-gold",
+    "name": "Honey Ma Gold",
+    "korean_name": "허니 마 골드",
+    "producer": "Great Leap Brewing",
+    "country": "중국",
+    "category": "맥주",
+    "evidence": "베이징 양조장의 제품 소개에 따르면 쓰촨 화자오의 얼얼함을 누그러뜨리기 위해 산둥산 꿀을 넣었다. 양조사는 첫 모금에서 꽃향이 난다고 설명한다.",
+    "tags": ["화자오", "쓰촨 페퍼", "Sichuan peppercorn", "꿀", "honey", "꽃향", "floral"],
+    "url": "https://greatleapbrewingbeijing.wordpress.com/our-beers/",
+    "checked_on": "2026-12-01"
+  },
+  {
+    "catalog_id": "appleton-estate-signature",
+    "name": "Appleton Estate Signature Rum",
+    "korean_name": "애플턴 에스테이트 시그니처 럼",
+    "producer": "Appleton Estate",
+    "country": "자메이카",
+    "category": "럼",
+    "evidence": "애플턴 에스테이트는 향을 말린 살구, 복숭아, 당밀에 빗댄다. 마신 뒤에는 감귤류와 견과류를 닮은 여운이 짧게 남는다고 설명한다.",
+    "tags": ["말린 살구", "dried apricot", "복숭아", "peach", "당밀", "molasses", "감귤", "시트러스", "citrus", "견과류", "nutty"],
+    "url": "https://www.appletonestate.com/rums/signature/",
+    "checked_on": "2026-12-01"
+  }
+]

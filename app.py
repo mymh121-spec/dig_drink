@@ -1,0 +1,761 @@
+import sqlite3
+import tkinter as tk
+import webbrowser
+from datetime import date
+from pathlib import Path
+from tkinter import filedialog, messagebox, simpledialog, ttk
+
+from catalog import load_catalog, search_products
+from notebook import PERCEPTION, PREFERENCE, Note, Notebook, Observation, local_database
+from recipe_ui import RecipeDialog
+
+
+def show_comparison(root: tk.Tk, current: Note, others: list[tuple[int, Note]]):
+    window = tk.Toplevel(root)
+    window.title(f"{current.drink} · 시음 기록 비교")
+    window.transient(root)
+    window.geometry("800x470")
+    window.minsize(580, 320)
+    window.bind("<Escape>", lambda event: window.destroy())
+
+    frame = ttk.Frame(window, padding=14)
+    frame.pack(fill="both", expand=True)
+    frame.columnconfigure((0, 1), weight=1, uniform="notes")
+    frame.rowconfigure(2, weight=1)
+    ttk.Label(frame, text="기준 기록 (저장본)").grid(row=0, column=0, sticky="w")
+    ttk.Label(frame, text="비교할 기록").grid(row=0, column=1, sticky="w")
+    ttk.Label(frame, text=current.drink, font=("맑은 고딕", 12, "bold")).grid(
+        row=1, column=0, sticky="ew", padx=(0, 8), pady=(3, 8)
+    )
+    options = [
+        f"{note.tasted_on} · {note.edition or '출시판 미확인'} · 기록 {note_id}"
+        for note_id, note in others
+    ]
+    selector = ttk.Combobox(frame, state="readonly", values=options)
+    selector.grid(row=1, column=1, sticky="ew", pady=(3, 8))
+
+    def render(view: tk.Text, note: Note):
+        view.configure(state="normal")
+        view.delete("1.0", "end")
+        for label, value in (
+            ("시음일", note.tasted_on),
+            ("판·배치·캐스크", note.edition or "출시판 미확인"),
+            ("마신 방식·그날의 상태", note.conditions or "미기록"),
+            ("시음 메모", note.body),
+        ):
+            if view.compare("end-1c", ">", "1.0"):
+                view.insert("end", "\n\n")
+            view.insert("end", label + "\n", "label")
+            view.insert("end", value)
+        view.configure(state="disabled")
+        view.yview_moveto(0)
+
+    views = []
+    for column in (0, 1):
+        panel = ttk.Frame(frame)
+        panel.grid(row=2, column=column, sticky="nsew", padx=(0, 8) if column == 0 else 0)
+        view = tk.Text(panel, width=1, wrap="word", padx=8, pady=8, font=("맑은 고딕", 10))
+        view.tag_configure("label", font=("맑은 고딕", 10, "bold"))
+        scroll = ttk.Scrollbar(panel, orient="vertical", command=view.yview)
+        view.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        view.pack(fill="both", expand=True)
+        views.append(view)
+
+    render(views[0], current)
+    selector.current(0)
+    render(views[1], others[0][1])
+    selector.bind("<<ComboboxSelected>>", lambda event: render(views[1], others[selector.current()][1]))
+    ttk.Button(frame, text="닫기", command=window.destroy).grid(
+        row=3, column=1, sticky="e", pady=(10, 0)
+    )
+    selector.focus_set()
+
+
+def show_flavor_summary(root, rows):
+    window = tk.Toplevel(root)
+    window.title("내 향미 경향")
+    window.transient(root)
+    window.bind("<Escape>", lambda event: window.destroy())
+    frame = ttk.Frame(window, padding=14)
+    frame.pack(fill="both", expand=True)
+    close = ttk.Button(frame, text="닫기", command=window.destroy)
+    close.pack(side="bottom", anchor="e", pady=(10, 0))
+    if not rows:
+        ttk.Label(frame, text="저장한 향미 피드백이 없습니다.\n시음 기록을 열고 ‘향미 피드백’에서 첫 향이나 맛을 기록해 보세요.").pack()
+        return
+
+    window.geometry("700x570")
+    window.minsize(500, 420)
+    ttk.Label(frame, text="향미").pack(anchor="w")
+    flavor = ttk.Combobox(frame, state="readonly", values=[row.descriptor for row in rows])
+    flavor.pack(fill="x")
+    counts = tk.StringVar(window)
+    ttk.Label(frame, textvariable=counts, justify="left").pack(anchor="w", pady=10)
+    ttk.Label(frame, text="근거가 된 시음 기록").pack(anchor="w")
+    tasting = ttk.Combobox(frame, state="readonly")
+    tasting.pack(fill="x", pady=(0, 5))
+    panel = ttk.Frame(frame)
+    panel.pack(fill="both", expand=True)
+    view = tk.Text(panel, width=1, wrap="word", padx=8, pady=8, font=("맑은 고딕", 10))
+    view.tag_configure("heading", font=("맑은 고딕", 10, "bold"))
+    scrollbar = ttk.Scrollbar(panel, orient="vertical", command=view.yview)
+    view.configure(yscrollcommand=scrollbar.set)
+    scrollbar.pack(side="right", fill="y")
+    view.pack(fill="both", expand=True)
+
+    def render_tasting(event=None):
+        evidence = rows[flavor.current()].tastings[tasting.current()]
+        note = evidence.note
+        view.configure(state="normal")
+        view.delete("1.0", "end")
+        view.insert("end", f"{note.tasted_on} · {note.drink}\n", "heading")
+        view.insert("end", f"판·배치·캐스크   {note.edition or '미확인'}\n")
+        view.insert("end", f"마신 방식·그날의 상태   {note.conditions or '미기록'}\n\n")
+        view.insert("end", "시음 메모 (원문)\n", "heading")
+        view.insert("end", note.body)
+        for item in evidence.observations:
+            view.insert("end", f"\n\n{item.descriptor}\n", "heading")
+            view.insert("end", f"감지 여부   {item.perceived}\n선호   {item.preference}")
+            if item.source_text:
+                view.insert("end", f"\n공개 자료의 표현   {item.source_text}\n출처   {item.source_url}")
+        view.configure(state="disabled")
+        view.yview_moveto(0)
+
+    def render_flavor(event=None):
+        row = rows[flavor.current()]
+        lines = [f"시음 기록 {len(row.tastings)}건"]
+        for label, grouped in (("감지 여부", row.perceived_counts), ("선호", row.preference_counts)):
+            lines.append(label + "   " + " · ".join(f"{answer} {count}회" for answer, count in grouped.items()))
+        if "응답 혼재" in row.perceived_counts or "응답 혼재" in row.preference_counts:
+            lines.append("‘응답 혼재’는 한 번의 시음에 서로 다른 응답을 남긴 경우입니다.")
+        counts.set("\n".join(lines))
+        tasting.configure(values=[
+            f"{entry.note.tasted_on} · {entry.note.drink} · {entry.note.edition or '출시판 미확인'} · 기록 {entry.note_id}"
+            for entry in row.tastings
+        ])
+        tasting.current(0)
+        render_tasting()
+
+    flavor.bind("<<ComboboxSelected>>", render_flavor)
+    tasting.bind("<<ComboboxSelected>>", render_tasting)
+    flavor.current(0)
+    render_flavor()
+    flavor.focus_set()
+
+
+class FeedbackDialog(tk.Toplevel):
+    def __init__(self, root, notebook, note_id, note, records):
+        super().__init__(root)
+        self.notebook = notebook
+        self.note_id = note_id
+        self.records = dict(records)
+        self.title(f"{note.drink} · {note.tasted_on} · 향미 피드백")
+        self.transient(root)
+        self.minsize(520, 360)
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.bind("<Escape>", lambda event: self.close())
+
+        form = ttk.Frame(self, padding=14)
+        form.pack(fill="both", expand=True)
+        form.columnconfigure(0, weight=1)
+        form.rowconfigure(2, weight=1)
+        ttk.Label(form, text="저장한 향미").grid(row=0, column=0, sticky="w")
+        self.selector = ttk.Combobox(form, state="readonly")
+        self.selector.grid(row=1, column=0, sticky="ew", padx=(0, 6))
+        self.selector.bind("<<ComboboxSelected>>", self.select)
+        ttk.Button(form, text="새 향미", command=self.new).grid(row=1, column=1)
+
+        original = ttk.LabelFrame(form, text="시음 메모 (저장본)", padding=6)
+        original.grid(row=2, column=0, columnspan=2, sticky="nsew", pady=(8, 0))
+        body = tk.Text(original, height=3, width=1, wrap="word", font=("맑은 고딕", 10))
+        scrollbar = ttk.Scrollbar(original, orient="vertical", command=body.yview)
+        body.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        body.pack(fill="both", expand=True)
+        body.insert("1.0", note.body)
+        body.configure(state="disabled")
+
+        personal = ttk.LabelFrame(form, text="내 시음", padding=8)
+        personal.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        personal.columnconfigure(1, weight=1)
+        self.fields = {}
+        for row, (name, label, choices) in enumerate((
+            ("descriptor", "기록할 향이나 맛", None),
+            ("perceived", "이번에 느꼈나요?", PERCEPTION),
+            ("preference", "어땠나요?", PREFERENCE),
+        )):
+            field = self.fields[name] = tk.StringVar(self)
+            ttk.Label(personal, text=label).grid(row=row, column=0, sticky="w", padx=(0, 10))
+            if choices:
+                control = ttk.Combobox(personal, textvariable=field, state="readonly", values=choices)
+            else:
+                self.descriptor_entry = control = ttk.Entry(personal, textvariable=field)
+            control.grid(row=row, column=1, sticky="ew", pady=2)
+
+        public = ttk.LabelFrame(form, text="비교할 공개 시음 자료 (선택)", padding=8)
+        public.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        public.columnconfigure(1, weight=1)
+        for row, (name, label) in enumerate((
+            ("source_text", "자료에 나온 향미 표현"), ("source_url", "출처 URL"),
+        )):
+            field = self.fields[name] = tk.StringVar(self)
+            ttk.Label(public, text=label).grid(row=row, column=0, sticky="w", padx=(0, 10))
+            ttk.Entry(public, textvariable=field).grid(row=row, column=1, sticky="ew", pady=2)
+
+        actions = ttk.Frame(form)
+        actions.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        self.status = tk.StringVar(self)
+        ttk.Label(actions, textvariable=self.status).pack(side="left")
+        ttk.Button(actions, text="닫기", command=self.close).pack(side="right")
+        ttk.Button(actions, text="저장", command=self.save).pack(side="right", padx=(0, 6))
+        self.update_choices()
+        self.load(next(iter(self.records), None))
+        self.grab_set()
+        self.descriptor_entry.focus_set()
+
+    def update_choices(self):
+        self.selector.configure(values=[
+            f"{item.descriptor} · {item.perceived} · {item.preference} · 기록 {item_id}"
+            for item_id, item in self.records.items()
+        ])
+
+    def load(self, item_id):
+        self.item_id = item_id
+        self.saved = self.records[item_id] if item_id is not None else Observation("")
+        self.restore_selection()
+        for name, field in self.fields.items():
+            field.set(getattr(self.saved, name))
+        self.status.set("")
+
+    def restore_selection(self):
+        if self.item_id is None:
+            self.selector.set("새 향미")
+        else:
+            self.selector.current(list(self.records).index(self.item_id))
+
+    def form_value(self):
+        return Observation(**{name: field.get().strip() for name, field in self.fields.items()})
+
+    def can_leave(self):
+        return self.form_value() == self.saved or messagebox.askyesno(
+            "저장하지 않은 향미 피드백", "수정한 향미 피드백을 저장하지 않고 계속할까요?",
+            parent=self, default=messagebox.NO,
+        )
+
+    def select(self, event):
+        index = self.selector.current()
+        if index >= 0:
+            selected = list(self.records)[index]
+            if selected != self.item_id:
+                if self.can_leave():
+                    self.load(selected)
+                else:
+                    self.restore_selection()
+
+    def new(self):
+        if self.can_leave():
+            self.load(None)
+            self.descriptor_entry.focus_set()
+
+    def save(self):
+        item = self.form_value()
+        try:
+            item_id = self.notebook.save_observation(self.note_id, item, self.item_id)
+        except (ValueError, sqlite3.Error) as error:
+            messagebox.showerror("향미 피드백 저장 실패", str(error), parent=self)
+            return
+        self.records[item_id] = item
+        self.update_choices()
+        self.load(item_id)
+        self.status.set("향미 피드백을 저장했습니다.")
+
+    def close(self):
+        if self.can_leave():
+            self.destroy()
+
+
+class CatalogDialog(tk.Toplevel):
+    def __init__(self, root, products, favorites, notebook):
+        super().__init__(root)
+        self.title("해외 술 탐색")
+        self.transient(root)
+        self.geometry("850x510")
+        self.minsize(640, 400)
+        self.bind("<Escape>", lambda event: self.destroy())
+        self.products = products
+        self.notebook = notebook
+        frame = ttk.Frame(self, padding=14)
+        frame.pack(fill="both", expand=True)
+        filters = ttk.Frame(frame)
+        filters.pack(fill="x")
+        filters.columnconfigure(0, weight=1)
+        self.query = tk.StringVar(self)
+        search = ttk.Entry(filters, textvariable=self.query)
+        self.country = ttk.Combobox(filters, state="readonly", width=12,
+                                    values=["전체 국가", *sorted({p.country for p in products})])
+        self.category = ttk.Combobox(filters, state="readonly", width=12,
+                                     values=["전체 주종", *sorted({p.category for p in products})])
+        for column, (label, control) in enumerate((
+            ("제품명, 생산자, 향미 검색", search), ("국가", self.country), ("주종", self.category),
+        )):
+            ttk.Label(filters, text=label).grid(row=0, column=column, sticky="w")
+            control.grid(row=1, column=column, sticky="ew", padx=(0, 6))
+        ttk.Button(filters, text="초기화", command=self.reset).grid(row=1, column=3)
+        self.country.bind("<<ComboboxSelected>>", self.refresh)
+        self.category.bind("<<ComboboxSelected>>", self.refresh)
+        if favorites:
+            shortcuts = ttk.Frame(frame)
+            shortcuts.pack(fill="x", pady=(8, 0))
+            ttk.Label(shortcuts, text="좋았던 향미로 검색").pack(side="left", padx=(0, 6))
+            picker = ttk.Combobox(shortcuts, values=favorites, state="readonly")
+            picker.pack(side="left")
+
+            def use_favorite(event):
+                self.query.set(picker.get())
+                picker.set("")
+
+            picker.bind("<<ComboboxSelected>>", use_favorite)
+
+        actions = ttk.Frame(frame)
+        actions.pack(side="bottom", fill="x", pady=(8, 0))
+        self.status = tk.StringVar(self)
+        ttk.Label(actions, textvariable=self.status).pack(side="left")
+        ttk.Button(actions, text="닫기", command=self.destroy).pack(side="right")
+        self.source = ttk.Button(actions, text="생산자 원문 열기", command=self.open_source)
+        self.source.pack(side="right", padx=(0, 6))
+        self.interest_button = ttk.Button(actions, text="마셔보고 싶다", command=self.save_interest)
+        self.interest_button.pack(side="right", padx=(0, 6))
+        self.recipe_button = ttk.Button(actions, text="레시피 구상", command=self.start_recipe)
+        self.recipe_button.pack(side="right", padx=(0, 6))
+        results = ttk.Panedwindow(frame, orient="horizontal")
+        results.pack(fill="both", expand=True, pady=(10, 0))
+        names, detail = ttk.Frame(results), ttk.Frame(results)
+        results.add(names, weight=1)
+        results.add(detail, weight=2)
+        self.listing = tk.Listbox(names, width=22, exportselection=False)
+        self.detail = tk.Text(detail, width=1, wrap="word", padx=8, pady=8, font=("맑은 고딕", 10))
+        self.detail.tag_configure("heading", font=("맑은 고딕", 11, "bold"))
+        for parent, widget in ((names, self.listing), (detail, self.detail)):
+            scroll = ttk.Scrollbar(parent, orient="vertical", command=widget.yview)
+            widget.configure(yscrollcommand=scroll.set)
+            scroll.pack(side="right", fill="y")
+            widget.pack(fill="both", expand=True)
+        self.listing.bind("<<ListboxSelect>>", self.render)
+        self.query.trace_add("write", self.refresh)
+        self.reset()
+        search.focus_set()
+
+    def reset(self):
+        self.country.current(0)
+        self.category.current(0)
+        self.query.set("")
+
+    def refresh(self, *_):
+        self.matches = search_products(
+            self.products, self.query.get(), self.country.get() if self.country.current() > 0 else "",
+            self.category.get() if self.category.current() > 0 else "",
+        )
+        self.listing.delete(0, "end")
+        for product in self.matches:
+            self.listing.insert("end", product.korean_name or product.name)
+        if self.matches:
+            self.listing.selection_set(0)
+        self.status.set(f"제품 {len(self.matches)}개")
+        self.render()
+
+    def render(self, event=None):
+        selected = self.listing.curselection()
+        self.source.configure(state="normal" if selected else "disabled")
+        self.interest_button.configure(state="normal" if selected else "disabled")
+        self.recipe_button.configure(state="normal" if selected else "disabled")
+        self.detail.configure(state="normal")
+        self.detail.delete("1.0", "end")
+        if selected:
+            product = self.matches[selected[0]]
+            self.detail.insert("end", product.name + "\n", "heading")
+            self.detail.insert("end", f"{product.korean_name}\n{product.producer} · {product.country} · {product.category}\n\n")
+            self.detail.insert("end", "생산자가 공개한 내용\n", "heading")
+            self.detail.insert("end", product.evidence)
+            self.detail.insert("end", "\n\n제품 검색어\n", "heading")
+            self.detail.insert("end", ", ".join(product.tags))
+            self.detail.insert("end", "\n\n출처\n", "heading")
+            self.detail.insert("end", f"{product.url}\n확인일   {product.checked_on}")
+        elif self.products:
+            self.detail.insert("end", "조건에 맞는 제품이 없습니다. 검색어나 필터를 바꿔 보세요.")
+        else:
+            self.detail.insert("end", "탐색할 제품 자료가 아직 없습니다.")
+        self.detail.configure(state="disabled")
+        self.detail.yview_moveto(0)
+
+    def open_source(self):
+        selected = self.listing.curselection()
+        if selected:
+            try:
+                opened = webbrowser.open_new_tab(self.matches[selected[0]].url)
+            except (OSError, webbrowser.Error):
+                opened = False
+            if not opened:
+                self.status.set("브라우저를 열지 못했습니다. 출처 URL을 복사해 주세요.")
+
+    def save_interest(self):
+        selected = self.listing.curselection()
+        if not selected:
+            return
+        product = self.matches[selected[0]]
+        reason = simpledialog.askstring(
+            "마셔보고 싶다", f"{product.korean_name}\n관심을 가진 이유 (선택)", parent=self,
+        )
+        if reason is None:
+            return
+        try:
+            _, created = self.notebook.save_interest(product, reason.strip())
+        except (ValueError, sqlite3.Error) as error:
+            messagebox.showerror("관심 제품 저장 실패", str(error), parent=self)
+            return
+        self.status.set("관심 목록에 담았습니다." if created else "이미 관심 목록에 있는 제품입니다.")
+
+    def start_recipe(self):
+        selected = self.listing.curselection()
+        if selected:
+            RecipeDialog(self.master, self.notebook, product=self.matches[selected[0]])
+
+
+def show_interests(root, notebook, interests, start_tasting):
+    window = tk.Toplevel(root)
+    window.title("관심 목록")
+    window.transient(root)
+    window.bind("<Escape>", lambda event: window.destroy())
+    frame = ttk.Frame(window, padding=14)
+    frame.pack(fill="both", expand=True)
+    actions = ttk.Frame(frame)
+    actions.pack(side="bottom", fill="x", pady=(10, 0))
+    ttk.Button(actions, text="닫기", command=window.destroy).pack(side="right")
+    if not interests:
+        ttk.Label(frame, text="아직 관심 제품이 없습니다.\n‘해외 술 탐색’에서 제품을 골라 ‘마셔보고 싶다’를 누르세요.").pack()
+        return
+
+    window.geometry("660x490")
+    window.minsize(460, 310)
+    ttk.Label(frame, text="마셔보고 싶은 제품").pack(anchor="w")
+    selector = ttk.Combobox(frame, state="readonly", values=[
+        f"{item.korean_name} · {item.producer} · {item.country} · 기록 {item.id}" for item in interests
+    ])
+    selector.pack(fill="x", pady=(0, 8))
+    panel = ttk.Frame(frame)
+    panel.pack(fill="both", expand=True)
+    view = tk.Text(panel, width=1, wrap="word", padx=8, pady=8, font=("맑은 고딕", 10))
+    view.tag_configure("heading", font=("맑은 고딕", 11, "bold"))
+    scrollbar = ttk.Scrollbar(panel, orient="vertical", command=view.yview)
+    view.configure(yscrollcommand=scrollbar.set)
+    scrollbar.pack(side="right", fill="y")
+    view.pack(fill="both", expand=True)
+
+    def render(event=None):
+        item = interests[selector.current()]
+        view.configure(state="normal")
+        view.delete("1.0", "end")
+        view.insert("end", f"{item.korean_name} · {item.name}\n", "heading")
+        view.insert("end", f"{item.producer} · {item.country} · {item.category}\n관심 목록에 담은 날   {item.added_on}")
+        view.insert("end", f"\n출처   {item.source_url}\n\n관심을 가진 이유\n")
+        view.insert("end", item.reason or "미기록")
+        try:
+            tastings = notebook.interest_tastings(item.id)
+        except (ValueError, sqlite3.Error) as error:
+            view.insert("end", f"\n\n연결한 시음 기록을 읽지 못했습니다. {error}")
+        else:
+            view.insert("end", f"\n\n연결한 시음 기록 {len(tastings)}건", "heading")
+            for _, note in tastings:
+                view.insert("end", f"\n\n{note.tasted_on} · {note.drink}\n", "heading")
+                view.insert("end", f"판·배치·캐스크   {note.edition or '미확인'}\n")
+                view.insert("end", f"마신 방식·그날의 상태   {note.conditions or '미기록'}\n{note.body}")
+        view.configure(state="disabled")
+        view.yview_moveto(0)
+
+    def write_tasting():
+        if start_tasting(interests[selector.current()]):
+            window.destroy()
+
+    ttk.Button(actions, text="시음 기록 쓰기", command=write_tasting).pack(side="right", padx=(0, 6))
+    selector.current(0)
+    selector.bind("<<ComboboxSelected>>", render)
+    render()
+    selector.focus_set()
+
+
+class App:
+    def __init__(self, root: tk.Tk, notebook: Notebook):
+        self.root = root
+        self.notebook = notebook
+        self.open_id = None
+        self.open_note = None
+        self.visible = {}
+        self.fields = {name: tk.StringVar(root) for name in (
+            "tasted_on", "drink", "edition", "conditions"
+        )}
+        self.query = tk.StringVar(root)
+        self.count = tk.StringVar(root)
+        self.status = tk.StringVar(root)
+        self.editor_title = tk.StringVar(root)
+
+        root.title("dig_drink · 시음 기록")
+        root.geometry("1020x680")
+        root.minsize(740, 530)
+        root.protocol("WM_DELETE_WINDOW", self.close)
+
+        header = ttk.Frame(root, padding=(18, 14))
+        header.pack(fill="x")
+        ttk.Label(header, text="시음 기록", font=("맑은 고딕", 19, "bold")).pack(side="left")
+        ttk.Button(header, text="Markdown 가져오기", command=self.import_file).pack(side="right")
+        self.summary_button = ttk.Button(header, text="내 향미 경향", command=self.flavor_summary)
+        self.summary_button.pack(side="right", padx=(0, 6))
+        self.catalog_button = ttk.Button(header, text="해외 술 탐색", command=self.open_catalog)
+        self.catalog_button.pack(side="right", padx=(0, 6))
+        self.interests_button = ttk.Button(header, text="관심 목록", command=self.open_interests)
+        self.interests_button.pack(side="right", padx=(0, 6))
+        self.recipes_button = ttk.Button(header, text="내 레시피", command=self.open_recipes)
+        self.recipes_button.pack(side="right", padx=(0, 6))
+
+        panes = ttk.Panedwindow(root, orient="horizontal")
+        panes.pack(fill="both", expand=True, padx=18)
+        library = ttk.Frame(panes, padding=(0, 0, 12, 0))
+        editor = ttk.Frame(panes, padding=(12, 0, 0, 0))
+        panes.add(library, weight=1)
+        panes.add(editor, weight=2)
+        library.columnconfigure(0, weight=1)
+        library.rowconfigure(2, weight=1)
+        editor.columnconfigure(0, weight=1)
+        editor.rowconfigure(10, weight=1)
+
+        ttk.Label(library, text="기록 검색").grid(row=0, column=0, sticky="w")
+        ttk.Entry(library, textvariable=self.query).grid(row=1, column=0, sticky="ew", pady=(4, 8))
+        listing = ttk.Frame(library)
+        listing.grid(row=2, column=0, sticky="nsew")
+        self.tree = ttk.Treeview(listing, columns=("date",), show="tree headings", selectmode="browse")
+        self.tree.heading("#0", text="술 이름")
+        self.tree.heading("date", text="시음일")
+        self.tree.column("#0", width=180, minwidth=110)
+        self.tree.column("date", width=96, minwidth=96, stretch=False)
+        list_scroll = ttk.Scrollbar(listing, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=list_scroll.set)
+        list_scroll.pack(side="right", fill="y")
+        self.tree.pack(fill="both", expand=True)
+        self.tree.bind("<Double-1>", self.open_selected)
+        self.tree.bind("<Return>", self.open_selected)
+        library_actions = ttk.Frame(library)
+        library_actions.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        ttk.Label(library_actions, textvariable=self.count).pack(side="left")
+        ttk.Button(library_actions, text="선택한 기록 열기", command=self.open_selected).pack(side="right")
+
+        ttk.Label(editor, textvariable=self.editor_title, font=("맑은 고딕", 14, "bold")).grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, 6)
+        )
+        labels = (
+            ("drink", "술 이름"),
+            ("tasted_on", "시음일 (YYYY-MM-DD 또는 YYYY-MM)"),
+            ("edition", "판·배치·캐스크 표기 (선택)"),
+            ("conditions", "마신 방식·그날의 상태 (선택)"),
+        )
+        for row, (name, label) in enumerate(labels, start=1):
+            ttk.Label(editor, text=label).grid(row=2 * row - 1, column=0, columnspan=2, sticky="w")
+            ttk.Entry(editor, textvariable=self.fields[name]).grid(
+                row=2 * row, column=0, columnspan=2, sticky="ew", pady=(2, 5)
+            )
+        ttk.Label(editor, text="시음 메모").grid(row=9, column=0, sticky="w")
+        self.body = tk.Text(editor, height=6, wrap="word", undo=True, font=("맑은 고딕", 10))
+        body_scroll = ttk.Scrollbar(editor, orient="vertical", command=self.body.yview)
+        self.body.configure(yscrollcommand=body_scroll.set)
+        self.body.grid(row=10, column=0, sticky="nsew", pady=(3, 0))
+        body_scroll.grid(row=10, column=1, sticky="ns", pady=(3, 0))
+        actions = ttk.Frame(editor)
+        actions.grid(row=11, column=0, columnspan=2, sticky="e", pady=(10, 0))
+        self.compare_button = ttk.Button(actions, text="같은 술 기록 비교", command=self.compare)
+        self.compare_button.pack(side="left", padx=(0, 6))
+        self.feedback_button = ttk.Button(actions, text="향미 피드백", command=self.feedback)
+        self.feedback_button.pack(side="left", padx=(0, 6))
+        ttk.Button(actions, text="새 기록", command=self.new_note).pack(side="left", padx=(0, 6))
+        ttk.Button(actions, text="저장", command=self.save).pack(side="left")
+
+        ttk.Label(root, textvariable=self.status, padding=(18, 8)).pack(fill="x")
+        self.query.trace_add("write", self.refresh)
+        self.refresh()
+        self.load_note(None, Note(date.today().isoformat(), "", ""))
+
+    def form_note(self) -> Note:
+        return Note(**{name: field.get().strip() for name, field in self.fields.items()},
+                    body=self.body.get("1.0", "end-1c").strip())
+
+    def refresh(self, *_):
+        try:
+            self.visible = dict(self.notebook.search(self.query.get()))
+        except sqlite3.Error as error:
+            self.status.set(f"기록을 읽지 못했습니다. {error}")
+            return
+        self.tree.delete(*self.tree.get_children())
+        for note_id, note in self.visible.items():
+            self.tree.insert("", "end", iid=str(note_id), text=note.drink, values=(note.tasted_on,))
+        if self.open_id in self.visible:
+            self.tree.selection_set(str(self.open_id))
+            self.tree.see(str(self.open_id))
+        self.count.set(f"{len(self.visible)}건")
+
+    def load_note(self, note_id: int | None, note: Note):
+        self.open_id, self.open_note = note_id, note
+        self.pending_interest_id = None
+        self.compare_button.configure(state="disabled" if note_id is None else "normal")
+        self.feedback_button.configure(state="disabled" if note_id is None else "normal")
+        self.editor_title.set("새 시음 기록" if note_id is None else "시음 기록 수정")
+        for name, field in self.fields.items():
+            field.set(getattr(note, name))
+        self.body.delete("1.0", "end")
+        self.body.insert("1.0", note.body)
+        self.body.edit_reset()
+
+    def can_leave(self) -> bool:
+        return self.form_note() == self.open_note or messagebox.askyesno(
+            "저장하지 않은 메모", "저장하지 않은 변경이 있습니다. 이 기록을 닫을까요?",
+            parent=self.root,
+        )
+
+    def new_note(self):
+        if self.can_leave():
+            self.load_note(None, Note(date.today().isoformat(), "", ""))
+            self.status.set("")
+
+    def open_selected(self, event=None):
+        if event is not None and event.type == tk.EventType.ButtonPress:
+            item = self.tree.identify_row(event.y)
+        else:
+            selection = self.tree.selection()
+            item = selection[0] if selection else ""
+        if item and self.can_leave():
+            self.load_note(int(item), self.visible[int(item)])
+            self.status.set("")
+
+    def save(self):
+        note = self.form_note()
+        try:
+            if self.pending_interest_id is None:
+                note_id = self.notebook.save(note, self.open_id)
+            else:
+                note_id = self.notebook.save(note, interest_id=self.pending_interest_id)
+        except (ValueError, sqlite3.Error) as error:
+            messagebox.showerror("저장 실패", str(error), parent=self.root)
+            return
+        self.load_note(note_id, note)
+        self.status.set("시음 기록을 저장했습니다.")
+        self.refresh()
+
+    def compare(self):
+        if self.open_id is None:
+            return
+        try:
+            others = self.notebook.other_tastings(self.open_id, self.open_note.drink)
+        except sqlite3.Error as error:
+            self.status.set(f"비교할 기록을 읽지 못했습니다. {error}")
+            return
+        if not others:
+            self.status.set("같은 술 이름으로 저장한 다른 시음 기록이 없습니다.")
+            return
+        self.status.set("저장된 시음 기록을 비교합니다.")
+        show_comparison(self.root, self.open_note, others)
+
+    def feedback(self):
+        if self.open_id is None:
+            return
+        try:
+            records = self.notebook.observations(self.open_id)
+        except (ValueError, sqlite3.Error) as error:
+            self.status.set(f"향미 피드백을 읽지 못했습니다. {error}")
+            return
+        FeedbackDialog(self.root, self.notebook, self.open_id, self.open_note, records)
+
+    def flavor_summary(self):
+        try:
+            rows = self.notebook.flavor_summary()
+        except sqlite3.Error as error:
+            self.status.set(f"향미 경향을 읽지 못했습니다. {error}")
+            return
+        show_flavor_summary(self.root, rows)
+
+    def open_catalog(self):
+        try:
+            products = load_catalog()
+        except (OSError, ValueError) as error:
+            self.status.set(f"제품 자료를 열지 못했습니다. {error}")
+            return
+        try:
+            favorites = [row.descriptor for row in self.notebook.flavor_summary()
+                         if row.preference_counts.get("좋았음", 0) > 0]
+        except sqlite3.Error:
+            favorites = []
+            self.status.set("저장한 향미를 읽지 못했습니다. 제품명이나 향미를 입력해 검색해 주세요.")
+        CatalogDialog(self.root, products, favorites, self.notebook)
+
+    def open_interests(self):
+        try:
+            interests = self.notebook.interests()
+        except sqlite3.Error as error:
+            self.status.set(f"관심 목록을 읽지 못했습니다. {error}")
+            return
+        show_interests(self.root, self.notebook, interests, self.start_interest_tasting)
+
+    def open_recipes(self):
+        try:
+            recipes = self.notebook.recipes()
+        except sqlite3.Error as error:
+            self.status.set(f"레시피 목록을 읽지 못했습니다. {error}")
+            return
+        RecipeDialog(self.root, self.notebook, recipes=recipes)
+
+    def start_interest_tasting(self, interest):
+        if not self.can_leave():
+            return False
+        self.load_note(None, Note(date.today().isoformat(), interest.korean_name, ""))
+        self.pending_interest_id = interest.id
+        self.editor_title.set(f"새 시음 기록 · 관심 제품 {interest.korean_name}")
+        self.status.set("시음 메모를 저장하면 이 관심 제품에 연결됩니다.")
+        self.body.focus_set()
+        return True
+
+    def import_file(self):
+        filename = filedialog.askopenfilename(
+            parent=self.root,
+            title="시음기록 Markdown 선택",
+            filetypes=[("Markdown 파일", "*.md")],
+        )
+        if not filename:
+            return
+        try:
+            added, skipped = self.notebook.import_markdown(Path(filename).read_text(encoding="utf-8-sig"))
+        except (ValueError, OSError, sqlite3.Error) as error:
+            messagebox.showerror("가져오기 실패", str(error), parent=self.root)
+            return
+        self.status.set(f"가져온 기록 {added}건 · 이미 가져온 기록 {skipped}건")
+        self.refresh()
+
+    def close(self):
+        dialog = self.root.grab_current()
+        if isinstance(dialog, (FeedbackDialog, RecipeDialog)):
+            dialog.lift()
+            dialog.focus_set()
+            return
+        if self.can_leave():
+            self.root.destroy()
+
+
+def main():
+    root = tk.Tk()
+    try:
+        notebook = Notebook(local_database())
+    except (OSError, sqlite3.Error) as error:
+        messagebox.showerror("시음 기록 열기 실패", str(error), parent=root)
+        root.destroy()
+        return 1
+    App(root, notebook)
+    root.mainloop()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
