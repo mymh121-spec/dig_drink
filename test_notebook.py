@@ -2,9 +2,10 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
-from notebook import Note, Notebook, Observation
+from notebook import Note, Notebook, Observation, edition_relation
 
 
 class NotebookTestCase(unittest.TestCase):
@@ -53,6 +54,77 @@ class OtherTastingsTests(NotebookTestCase):
         only = Note("2026-06", "가상 보리 에일", "가볍다.")
         only_id = self.notebook.save(only)
         self.assertEqual(self.notebook.other_tastings(only_id, only.drink), [])
+
+
+class FlavorComparisonTests(NotebookTestCase):
+    def setUp(self):
+        super().setUp()
+        self.note = Note("2026-08", "Ｗeiß Gin", "자유 메모에만 적은 살구", "Ｃask  Straße  #03")
+        self.first_id = self.notebook.save(self.note)
+        self.second_id = self.notebook.save(replace(self.note, drink="  WEISS\tgin ", edition="캐스크 4"))
+
+    def test_edition_labels_use_exact_normalized_text_and_treat_unknowns_as_unknown(self):
+        equivalent = replace(self.note, edition="cask STRASSE\t#03")
+        self.assertEqual(edition_relation(self.note, equivalent), "표기 동일")
+        for value in ("Cask Straße #3", "Cask Straße #04", "CaskStraße #03"):
+            with self.subTest(edition=value):
+                self.assertEqual(edition_relation(self.note, replace(self.note, edition=value)), "표기 다름")
+        for value in ("", "\t ", "미확인", "출시판 미확인", "모름", "  UnKnown  ", "Ｎ/Ａ"):
+            missing = replace(self.note, edition=value)
+            with self.subTest(edition=value):
+                self.assertEqual(edition_relation(missing, self.note), "표기 미확인")
+                self.assertEqual(edition_relation(self.note, missing), "표기 미확인")
+                self.assertEqual(edition_relation(missing, missing), "표기 미확인")
+
+    def test_compares_only_explicit_observations_distinguishing_missing_from_unassessed(self):
+        self.assertEqual(self.notebook.compare_flavors(self.first_id, self.second_id), [])
+        for observation in (
+            Observation("  Ｓoft   Oak  ", "느꼈음", "좋았음"),
+            Observation("SOFT oak", "미평가", "아쉬웠음"),
+            Observation("레몬"),
+        ):
+            self.notebook.save_observation(self.first_id, observation)
+        for observation in (
+            Observation("soft\toak", "못 느꼈음", "미평가"),
+            Observation("Soft oak", "느꼈음", "중립"),
+            Observation("아몬드", "못 느꼈음"),
+        ):
+            self.notebook.save_observation(self.second_id, observation)
+
+        forward = self.notebook.compare_flavors(self.first_id, self.second_id)
+        self.assertEqual([item.descriptor for item in forward], ["Ｓoft   Oak", "레몬", "아몬드"])
+        oak, lemon, almond = forward
+        self.assertEqual((oak.first.perceived, oak.first.preference), ("느꼈음", "응답 혼재"))
+        self.assertEqual((oak.second.perceived, oak.second.preference), ("응답 혼재", "중립"))
+        self.assertEqual((lemon.first.perceived, lemon.first.preference), ("미평가", "미평가"))
+        self.assertIsNone(lemon.second)
+        self.assertIsNone(almond.first)
+        self.assertEqual((almond.second.perceived, almond.second.preference), ("못 느꼈음", "미평가"))
+
+        reverse = self.notebook.compare_flavors(self.second_id, self.first_id)
+        self.assertEqual([item.descriptor for item in reverse], ["soft\toak", "레몬", "아몬드"])
+        self.assertEqual([(item.first, item.second) for item in reverse],
+                         [(item.second, item.first) for item in forward])
+
+    def test_read_rejects_missing_identical_and_different_product_note_ids(self):
+        other = self.notebook.save(replace(self.note, drink="Weiss Gin Reserve"))
+        missing = other + 1000
+        for first, second in ((self.first_id, missing), (missing, self.second_id),
+                              (self.first_id, self.first_id), (self.first_id, other)):
+            with self.subTest(first=first, second=second), self.assertRaises(ValueError):
+                self.notebook.compare_flavors(first, second)
+
+    def test_edit_can_change_descriptor_and_move_it_to_an_existing_row(self):
+        observation_id = self.notebook.save_observation(self.first_id, Observation("레몬", "느꼈음"))
+        self.notebook.save_observation(self.second_id, Observation("라임", "못 느꼈음"))
+        before = self.notebook.compare_flavors(self.first_id, self.second_id)
+        self.assertEqual([item.descriptor for item in before], ["라임", "레몬"])
+        self.notebook.save_observation(self.first_id, Observation("라임", "잘 모르겠음", "좋았음"),
+                                       observation_id)
+        [row] = Notebook(self.path).compare_flavors(self.first_id, self.second_id)
+        self.assertEqual(row.descriptor, "라임")
+        self.assertEqual((row.first.perceived, row.first.preference), ("잘 모르겠음", "좋았음"))
+        self.assertEqual((row.second.perceived, row.second.preference), ("못 느꼈음", "미평가"))
 
 
 class ObservationTests(NotebookTestCase):

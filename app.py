@@ -9,71 +9,10 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from catalog import has_preference, load_catalog, match_preferences, search_products
+from comparison_ui import show_comparison
 from demo import demo_notebook
 from notebook import PERCEPTION, PREFERENCE, Note, Notebook, Observation, local_database
 from recipe_ui import RecipeDialog
-
-
-def show_comparison(root: tk.Tk, current: Note, others: list[tuple[int, Note]]):
-    window = tk.Toplevel(root)
-    window.title(f"{current.drink} · 시음 기록 비교")
-    window.transient(root)
-    window.geometry("800x470")
-    window.minsize(580, 320)
-    window.bind("<Escape>", lambda event: window.destroy())
-
-    frame = ttk.Frame(window, padding=14)
-    frame.pack(fill="both", expand=True)
-    frame.columnconfigure((0, 1), weight=1, uniform="notes")
-    frame.rowconfigure(2, weight=1)
-    ttk.Label(frame, text="기준 기록 (저장본)").grid(row=0, column=0, sticky="w")
-    ttk.Label(frame, text="비교할 기록").grid(row=0, column=1, sticky="w")
-    ttk.Label(frame, text=current.drink, font=("맑은 고딕", 12, "bold")).grid(
-        row=1, column=0, sticky="ew", padx=(0, 8), pady=(3, 8)
-    )
-    options = [
-        f"{note.tasted_on} · {note.edition or '출시판 미확인'} · 기록 {note_id}"
-        for note_id, note in others
-    ]
-    selector = ttk.Combobox(frame, state="readonly", values=options)
-    selector.grid(row=1, column=1, sticky="ew", pady=(3, 8))
-
-    def render(view: tk.Text, note: Note):
-        view.configure(state="normal")
-        view.delete("1.0", "end")
-        for label, value in (
-            ("시음일", note.tasted_on),
-            ("판·배치·캐스크", note.edition or "출시판 미확인"),
-            ("마신 방식·그날의 상태", note.conditions or "미기록"),
-            ("시음 메모", note.body),
-        ):
-            if view.compare("end-1c", ">", "1.0"):
-                view.insert("end", "\n\n")
-            view.insert("end", label + "\n", "label")
-            view.insert("end", value)
-        view.configure(state="disabled")
-        view.yview_moveto(0)
-
-    views = []
-    for column in (0, 1):
-        panel = ttk.Frame(frame)
-        panel.grid(row=2, column=column, sticky="nsew", padx=(0, 8) if column == 0 else 0)
-        view = tk.Text(panel, width=1, wrap="word", padx=8, pady=8, font=("맑은 고딕", 10))
-        view.tag_configure("label", font=("맑은 고딕", 10, "bold"))
-        scroll = ttk.Scrollbar(panel, orient="vertical", command=view.yview)
-        view.configure(yscrollcommand=scroll.set)
-        scroll.pack(side="right", fill="y")
-        view.pack(fill="both", expand=True)
-        views.append(view)
-
-    render(views[0], current)
-    selector.current(0)
-    render(views[1], others[0][1])
-    selector.bind("<<ComboboxSelected>>", lambda event: render(views[1], others[selector.current()][1]))
-    ttk.Button(frame, text="닫기", command=window.destroy).grid(
-        row=3, column=1, sticky="e", pady=(10, 0)
-    )
-    selector.focus_set()
 
 
 def show_flavor_summary(root, rows, *, title="내 향미 경향"):
@@ -712,14 +651,14 @@ class App:
             return
         try:
             others = self.notebook.other_tastings(self.open_id, self.open_note.drink)
-        except sqlite3.Error as error:
+        except (ValueError, sqlite3.Error) as error:
             self.status.set(f"비교할 기록을 읽지 못했습니다. {error}")
             return
         if not others:
             self.status.set("같은 술 이름으로 저장한 다른 시음 기록이 없습니다.")
             return
         self.status.set("저장된 시음 기록을 비교합니다.")
-        show_comparison(self.root, self.open_note, others)
+        show_comparison(self.root, self.notebook, self.open_id, self.open_note, others)
 
     def feedback(self):
         if self.open_id is None:

@@ -5,7 +5,7 @@ import re
 import sqlite3
 import unicodedata
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import date
@@ -157,6 +157,26 @@ class FlavorSummary:
     preference_counts: dict[str, int]
 
 
+@dataclass(frozen=True)
+class FlavorResponse:
+    perceived: str
+    preference: str
+
+    @classmethod
+    def from_observations(cls, observations: Sequence[Observation]) -> "FlavorResponse":
+        return cls(
+            tasting_response(item.perceived for item in observations),
+            tasting_response(item.preference for item in observations),
+        )
+
+
+@dataclass(frozen=True)
+class FlavorComparison:
+    descriptor: str
+    first: FlavorResponse | None
+    second: FlavorResponse | None
+
+
 def tasting_response(responses: Iterable[str]) -> str:
     assessed = set(responses) - {"미평가"}
     if len(assessed) > 1:
@@ -197,6 +217,14 @@ def search_key(value: str) -> str:
 
 def label_key(label: str) -> str:
     return " ".join(search_key(label).split())
+
+
+def edition_relation(first: Note, second: Note) -> str:
+    first_label, second_label = label_key(first.edition), label_key(second.edition)
+    unknown = {"", "미확인", "출시판 미확인", "미기록", "모름", "unknown", "n/a"}
+    if first_label in unknown or second_label in unknown:
+        return "표기 미확인"
+    return "표기 동일" if first_label == second_label else "표기 다름"
 
 
 class Notebook:
@@ -444,6 +472,40 @@ class Notebook:
             ).fetchall()
         return [(other_id, Note(*values)) for other_id, *values in rows]
 
+    def compare_flavors(self, first_note_id: int, second_note_id: int) -> list[FlavorComparison]:
+        if first_note_id == second_note_id:
+            raise ValueError("서로 다른 두 시음 기록을 선택해 주세요.")
+        drinks = {}
+        by_note = {first_note_id: defaultdict(list), second_note_id: defaultdict(list)}
+        with closing(sqlite3.connect(self.path)) as db:
+            rows = db.execute(
+                "SELECT n.id, n.drink, o.descriptor, o.perceived, o.preference "
+                "FROM notes n LEFT JOIN observations o ON o.note_id=n.id "
+                "WHERE n.id IN (?, ?) ORDER BY n.id, o.id", (first_note_id, second_note_id),
+            )
+            for note_id, drink, descriptor, perceived, preference in rows:
+                drinks[note_id] = label_key(drink)
+                if descriptor is not None:
+                    by_note[note_id][label_key(descriptor)].append(
+                        Observation(descriptor, perceived, preference)
+                    )
+        if len(drinks) != 2:
+            raise ValueError("비교할 시음 기록을 찾을 수 없습니다.")
+        if drinks[first_note_id] != drinks[second_note_id]:
+            raise ValueError("술 이름이 같은 시음 기록을 선택해 주세요.")
+
+        first, second = by_note[first_note_id], by_note[second_note_id]
+        comparison = []
+        for key in sorted(first.keys() | second.keys()):
+            left, right = first.get(key), second.get(key)
+            descriptor = (left or right)[0].descriptor.strip()
+            comparison.append(FlavorComparison(
+                descriptor,
+                FlavorResponse.from_observations(left) if left else None,
+                FlavorResponse.from_observations(right) if right else None,
+            ))
+        return comparison
+
     def observations(self, note_id: int) -> list[tuple[int, Observation]]:
         with closing(sqlite3.connect(self.path)) as db:
             _require_tasting_note(db, note_id)
@@ -506,8 +568,9 @@ class Notebook:
             perceived = Counter()
             preference = Counter()
             for tasting in tastings:
-                perceived[tasting_response(item.perceived for item in tasting.observations)] += 1
-                preference[tasting_response(item.preference for item in tasting.observations)] += 1
+                response = FlavorResponse.from_observations(tasting.observations)
+                perceived[response.perceived] += 1
+                preference[response.preference] += 1
             descriptor = tastings[0].observations[0].descriptor.strip()
             summaries.append(FlavorSummary(descriptor, tastings, dict(perceived), dict(preference)))
         return sorted(summaries, key=lambda item: (-len(item.tastings), label_key(item.descriptor)))

@@ -44,10 +44,12 @@ def demo_notebook() -> Iterator[Notebook]:
         ))
         second_tasting = book.save(Note(
             "2026-06-13", "가상 물결 에일",
-            "잔을 잠시 두니 감귤 향이 살아나서 좋았다. 이번 잔에서 솔향은 잘 느껴지지 않았다.",
+            "잔을 잠시 두니 감귤 향이 살아나서 좋았다. 이번 잔에서 솔향은 잘 느껴지지 않았다. "
+            "마지막에는 구운 빵 향이 은은하게 남았다.",
             "시연 배치 B", "식사 후, 잔에 따른 뒤 10분",
         ))
         book.save_observation(second_tasting, Observation("감귤", "느꼈음", "좋았음"))
         book.save_observation(second_tasting, Observation("솔향", "못 느꼈음"))
+        book.save_observation(second_tasting, Observation("구운 빵 향", "느꼈음"))
         book.link_recipe_tasting(second.recipe_id, second.version, second_tasting)
         yield book
