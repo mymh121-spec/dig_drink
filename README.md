@@ -27,10 +27,6 @@
 
 기본 추천은 PC에서 개인 메모의 향미·주종 조건과 제품 자료를 대조하고, 일치하는 표현과 출처를 보여준다. 레시피 노트도 공개 자료를 찾아 직접 작성하고 수정할 수 있다. 생성 모델은 설명이나 초안 작성을 돕는 선택 기능이다. 개인 기록을 읽어야 하는 처리는 PC 안에서 수행한다. 외부 모델에는 공개 자료나 시연용 가상 입력만 전달한다.
 
-Qwen의 일반 연동 후보로 Alibaba Cloud Model Studio의 OpenAI 호환 인터페이스를 검토할 수 있다. 대회에서 제공하는 API의 모델명, 주소, 인증 방식과 한도는 제공 문서에 맞춰 확정한다. 서버 환경변수로 설정하고 키가 클라이언트나 저장소에 포함되지 않게 한다. [공식 호환 API 문서](https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope)
-
-대회 안내에서 Qwen API와 AutoRAG Agent는 가산점 대상이다. 대회 시연에서 활용할 수 있으며, 일반 사용자는 모델 선택이나 API 키 발급 없이 기록·검색·추천을 이용할 수 있도록 설계한다.
-
 ## 제품과 레시피의 출처
 
 2026-12-01에 공식 문서의 제공 범위를 확인했다. 인증이 필요한 API의 실제 응답과 주종별 수록률은 아직 검증 전이다. 이번 조사에서 맥주·럼·진·리큐르의 제품 정보, 국내 가격, 소비자 후기를 모두 충족하는 단일 API는 확인하지 못했다.
@@ -54,6 +50,21 @@ Qwen의 일반 연동 후보로 Alibaba Cloud Model Studio의 OpenAI 호환 인�
 - [Open Food Facts API 문서](https://github.com/openfoodfacts/openfoodfacts-server/blob/main/docs/api/index.md)
 - [Untappd API](https://untappd.com/api/docs/v4), [검색 등 상세 문서](https://untappd.com/api/docs), [API 이용 조건](https://untappd.com/terms/api)
 - [aT 전통주정보](https://www.data.go.kr/data/15048755/fileData.do)
+
+### 해외 탐색을 시작할 자료
+
+2026-12-01에 확인한 출처와 제품 예시다. 현지 이름으로 제품을 찾고 생산자의 자료에서 원료와 향미를 확인한다. 유통을 설명할 때는 근거가 적용되는 국가·주, 자료 종류, 기준일을 함께 기록한다.
+
+| 지역 | 첫 검색 자료 | 실제로 찾을 수 있는 예시와 범위 |
+| --- | --- | --- |
+| 유럽 | 노르웨이 Vinmonopolet은 등록·구독 후 키로 접근하는 API를 운영한다. EU의 eAmbrosia에서는 지리적 표시의 등록 명칭을 확인할 수 있다. | 핀란드 Kyrö Gin은 생산자가 호밀과 자작나무 잎을 명시한다. 프랑스 Giffard의 Crème de Cassis d’Anjou는 현지어와 영어 제품명을 연결할 리큐르 예시다. 노르웨이 유통 자료에는 시장을 노르웨이로 표시한다. [API 포털](https://api.vinmonopolet.no/products) · [EU 등록부 안내](https://agriculture.ec.europa.eu/farming/geographical-indications-and-quality-schemes/geographical-indications-registers_en) · [Kyrö](https://kyrodistillery.com/products/kyro-gin) · [Giffard](https://www.giffard.com/en/cremes-de-fruits/417-blackcurrant-liqueur-creme-de-cassis-d-anjou.html) |
+| 미국 | TTB Public COLA Registry에서 브랜드와 제품명으로 라벨 승인 기록을 조회한다. 현재 판매 여부는 별도 유통 근거가 있을 때 표시한다. | Sierra Nevada Pale Ale은 양조사가 제품 설명과 홈브루용 레시피를 각각 공개해, 제품 상세에서 바로 레시피 노트로 넘어갈 수 있다. [TTB 검색](https://www.ttbonline.gov/colasonline/publicSearchColasBasic.do) · [제품](https://sierranevada.com/brews/pale-ale) · [양조사 공개 레시피](https://sierranevada.com/blog/our-beer/pale-ale-homebrew-recipe) |
+| 인도 | 케랄라주 BEVCO의 날짜별 공식 가격표에서 제품명·용량을 찾고 주와 표의 시행일을 보존한다. | 2026년 11월 표에는 Southern Choice Premium White Rum 180mL가 실려 있다. 진은 Greater Than처럼 브랜드 측에서 인도 생산과 보태니컬 사용을 명시한 제품부터 조사한다. [케랄라 가격표](https://bevco.in/price-list-2/) · [럼 수록 PDF](https://bevco.in/wp-content/uploads/REPORTS/2026/11/PRICE%20LIST/PRICE-LIST___24-11-2026_Price-List-of-IMFLBEERWINE-for-Warehouses-and-FL-1-Shops-With-effect-from-11-05-2026-Tender-2026-27-Quoted-Items.pdf#page=5) · [Greater Than](https://www.diageoindia.com/en/brands/brand-explorer/greater-than) |
+| 중국 | 양조장·증류소 제품 소개에서 현지 제품을 찾고 중국어 제품명과 영문 별칭을 연결한다. 국가시장감독관리총국의 분류표는 중국어 주종 검색어를 정리하는 참고 자료다. | 베이징 Great Leap Brewing의 과거 제품 소개에는 사천 화자오를 사용한 Honey Ma Gold가 나온다. 원료에 관심 있는 사용자의 검색 사례로 쓰고 현재 판매 상태는 미확인으로 둔다. [생산자 제품 소개](https://greatleapbrewingbeijing.wordpress.com/our-beers/) · [공식 주종 분류](https://www.samr.gov.cn/tssps/sjdt/gzdt/art/2023/art_c96f02947f4148ec898d3ff58190edab.html) |
+
+**추가 수집 제안.** 취향 검색에는 원어 제품명·별칭, 생산자가 밝힌 원료, 시음 노트의 향미 표현을 각각 저장한다. 예를 들어 자메이카 Appleton Estate Signature에서 복숭아는 시음 노트에 등장하며, 생산자는 당밀을 럼의 원료로 설명한다. 이 두 자료를 연결하면 ‘복숭아 향이 나는 럼’과 ‘복숭아로 만든 술’을 각각 검색할 수 있다. 럼을 보강할 다음 지역으로는 카리브해의 자메이카를 제안한다. [제품 시음 노트](https://www.appletonestate.com/rums/signature/) · [생산자 공정 설명](https://www.appletonestate.com/en-jm/production/)
+
+레시피 탐색에는 생산자가 공개한 소규모용 레시피를 먼저 연결한다. 맥주 스타일의 향미 어휘는 BJCP 가이드로 보완하고 개별 제품의 원료·배합은 생산자 원문에서 확인한다. 위 표는 출처 조사 단계이며 API 실호출, 일괄 수집과 데이터 재배포 범위는 검증 전이다. [BJCP 스타일 가이드](https://www.bjcp.org/wp-content/uploads/2025/02/2021_Guidelines_Beer.pdf)
 
 ## 기록과 근거를 저장하는 방법
 
