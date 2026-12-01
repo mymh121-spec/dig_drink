@@ -13,6 +13,8 @@ from comparison_ui import show_comparison
 from demo import demo_notebook
 from notebook import PERCEPTION, PREFERENCE, Note, Notebook, Observation, local_database
 from recipe_ui import RecipeDialog
+from retailer_ui import show_retailers
+from retailers import retailer_links
 
 
 def show_flavor_summary(root, rows, *, title="내 향미 경향"):
@@ -283,9 +285,13 @@ class CatalogDialog(tk.Toplevel):
         results.add(names, weight=1)
         results.add(detail, weight=2)
         self.listing = tk.Listbox(names, width=22, exportselection=False)
-        self.detail = tk.Text(detail, width=1, wrap="word", padx=8, pady=8, font=("맑은 고딕", 10))
+        self.retailers_button = ttk.Button(detail, text="국내 판매처", command=self.open_retailers)
+        self.retailers_button.pack(anchor="e", pady=(0, 4))
+        detail_body = ttk.Frame(detail)
+        detail_body.pack(fill="both", expand=True)
+        self.detail = tk.Text(detail_body, width=1, wrap="word", padx=8, pady=8, font=("맑은 고딕", 10))
         self.detail.tag_configure("heading", font=("맑은 고딕", 11, "bold"))
-        for parent, widget in ((names, self.listing), (detail, self.detail)):
+        for parent, widget in ((names, self.listing), (detail_body, self.detail)):
             scroll = ttk.Scrollbar(parent, orient="vertical", command=widget.yview)
             widget.configure(yscrollcommand=scroll.set)
             scroll.pack(side="right", fill="y")
@@ -343,6 +349,7 @@ class CatalogDialog(tk.Toplevel):
         self.source.configure(state="normal" if selected else "disabled")
         self.interest_button.configure(state="normal" if selected else "disabled")
         self.recipe_button.configure(state="normal" if selected else "disabled")
+        self.retailers_button.configure(state="normal" if selected else "disabled")
         self.evidence_button.configure(state="normal" if selected and self.preference_matches else "disabled")
         self.detail.configure(state="normal")
         self.detail.delete("1.0", "end")
@@ -391,6 +398,18 @@ class CatalogDialog(tk.Toplevel):
                 opened = False
             if not opened:
                 self.status.set("브라우저를 열지 못했습니다. 출처 URL을 복사해 주세요.")
+
+    def open_retailers(self):
+        selected = self.listing.curselection()
+        if not selected:
+            return
+        product = self.matches[selected[0]]
+        try:
+            links = retailer_links(product)
+        except (OSError, ValueError) as error:
+            self.status.set(f"국내 판매처 정보를 열지 못했습니다. {error}")
+            return
+        show_retailers(self, product, links)
 
     def save_interest(self):
         selected = self.listing.curselection()
