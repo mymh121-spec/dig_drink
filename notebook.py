@@ -10,11 +10,12 @@ from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from catalog import Product
+    from discovery import Tasting
 
 
 HEADING = re.compile(r"^##[ \t]+(.+)$", re.MULTILINE)
@@ -71,6 +72,14 @@ class RecipeDraft:
     def validate(self) -> None:
         if not self.title.strip() or not (self.goal.strip() or self.plan.strip()):
             raise ValueError("제목과 함께 목표 향미나 시도할 내용을 입력해 주세요.")
+
+
+class RecipeSource(NamedTuple):
+    key: str
+    name: str
+    kind: str
+    url: str
+    summary: str
 
 
 @dataclass(frozen=True)
@@ -203,6 +212,11 @@ def local_database() -> Path:
     return base / "dig_drink" / "notebook.sqlite3"
 
 
+def import_key_for(note: Note) -> str:
+    identity = json.dumps((note.tasted_on, note.drink, note.body), ensure_ascii=False)
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
 def notes_from_markdown(markdown: str) -> list[Note]:
     markdown = markdown.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     headings = list(HEADING.finditer(markdown))
@@ -233,10 +247,20 @@ def label_key(label: str) -> str:
     return " ".join(search_key(label).split())
 
 
+def same_drink(left_name, left_interest, right_name, right_interest) -> bool:
+    if left_interest is not None and right_interest is not None:
+        return left_interest == right_interest
+    return label_key(left_name) == label_key(right_name)
+
+
+def edition_label(value: str) -> str:
+    label = label_key(value)
+    return "" if label in {"미확인", "출시판 미확인", "미기록", "모름", "unknown", "n/a"} else label
+
+
 def edition_relation(first: Note, second: Note) -> str:
-    first_label, second_label = label_key(first.edition), label_key(second.edition)
-    unknown = {"", "미확인", "출시판 미확인", "미기록", "모름", "unknown", "n/a"}
-    if first_label in unknown or second_label in unknown:
+    first_label, second_label = edition_label(first.edition), edition_label(second.edition)
+    if not first_label or not second_label:
         return "표기 미확인"
     return "표기 동일" if first_label == second_label else "표기 다름"
 
@@ -299,6 +323,21 @@ def _refresh_note_search(db: sqlite3.Connection) -> None:
             FROM notes n WHERE n.id=note_search.note_id
         ) WHERE normalized IS NULL
     """)
+
+
+def _install_price_observations(db):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='price_observations'").fetchone():
+        return
+    db.execute("""CREATE TABLE price_observations (
+        product_key TEXT NOT NULL, shop_key TEXT NOT NULL, ml INTEGER NOT NULL, bottles INTEGER NOT NULL,
+        edition_key TEXT NOT NULL, checked_on TEXT NOT NULL, krw INTEGER NOT NULL, shop TEXT NOT NULL,
+        edition TEXT NOT NULL, url TEXT NOT NULL, available INTEGER NOT NULL,
+        PRIMARY KEY (product_key, shop_key, ml, bottles, edition_key, checked_on DESC))""")
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bottle_prices'").fetchone():
+        rows = db.execute("SELECT product_key, ml, checked_on, krw, shop, url, available FROM bottle_prices")
+        db.executemany("INSERT INTO price_observations VALUES (?,?,?,1,'',?,?,?,'',?,?)",
+                       ((key, label_key(shop), ml, day, krw, shop, url, available)
+                        for key, ml, day, krw, shop, url, available in rows))
 
 
 class Notebook:
@@ -367,15 +406,74 @@ class Notebook:
                 )
             """)
             db.execute("CREATE INDEX IF NOT EXISTS tastings_by_recipe_version ON recipe_tastings(recipe_id, version)")
+            db.execute("CREATE TABLE IF NOT EXISTS recommendation_files (path TEXT PRIMARY KEY)")
+            _install_price_observations(db)
             _install_note_search(db)
 
-    def create_recipe(self, product: "Product", draft: RecipeDraft) -> RecipeVersion:
+    def recommendation_files(self) -> list[Path]:
+        with closing(sqlite3.connect(self.path)) as db:
+            return [Path(path) for path, in db.execute("SELECT path FROM recommendation_files ORDER BY path")]
+
+    def catalog_with_prices(self, products, bounds=None):
+        from catalog import BottlePrice
+        products = list(products)
+        keys = list(dict.fromkeys(p.key for p in products))
+        today = date.today()
+        quotes = defaultdict(list)
+        with closing(sqlite3.connect(self.path)) as db:
+            for offset in range(0, len(keys), 500):
+                batch = keys[offset:offset + 500]
+                marks = ",".join("?" for _ in batch)
+                rows = db.execute(f"""SELECT product_key, krw, ml, shop, url, checked_on, available, bottles, edition
+                    FROM (SELECT *, ROW_NUMBER() OVER (
+                        PARTITION BY product_key, shop_key, ml, bottles, edition_key ORDER BY checked_on DESC
+                    ) AS position FROM price_observations WHERE product_key IN ({marks}) AND checked_on <= ?)
+                    WHERE position=1""", (*batch, today.isoformat()))
+                for key, krw, ml, shop, url, day, available, bottles, edition in rows:
+                    quotes[key].append(BottlePrice(krw, ml, shop, url, day, bool(available), bottles, edition))
+        return [p.with_prices(quotes[p.key], today, bounds) for p in products]
+
+    def save_bottle_price(self, product, price):
+        price.validate()
+        if price.checked_on > date.today().isoformat():
+            raise ValueError("확인일은 오늘 또는 이전 날짜로 입력해 주세요.")
+        if any(q.offer_key == price.offer_key and price.checked_on < q.checked_on <= date.today().isoformat()
+               for q in product.observed_prices):
+            raise ValueError("같은 판매 조건에 이미 더 최근 가격이 있습니다.")
+        identity = (product.key, *price.offer_key)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            latest, = db.execute("""SELECT MAX(checked_on) FROM price_observations
+                WHERE product_key=? AND shop_key=? AND ml=? AND bottles=? AND edition_key=?""", identity).fetchone()
+            if latest and latest > price.checked_on:
+                raise ValueError("같은 판매 조건에 이미 더 최근 가격이 있습니다.")
+            db.execute("""INSERT INTO price_observations VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(product_key, shop_key, ml, bottles, edition_key, checked_on) DO UPDATE SET
+                krw=excluded.krw, shop=excluded.shop, edition=excluded.edition, url=excluded.url,
+                available=excluded.available""",
+                (*identity, price.checked_on, price.krw, price.shop, price.edition, price.url, price.available))
+
+    def set_recommendation_files(self, paths: list[Path]):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("DELETE FROM recommendation_files")
+            db.executemany("INSERT OR IGNORE INTO recommendation_files VALUES (?)",
+                           [(str(path.resolve()),) for path in paths])
+
+    def discovery_history(self, note_id=None):
+        """One row per tasting and optional explicit assessment, without public reviews."""
+        with closing(sqlite3.connect(self.path)) as db:
+            query = """SELECT n.id, n.tasted_on, n.drink, n.body, n.edition, n.import_key, i.product_key,
+                                        o.descriptor, o.perceived, o.preference, n.conditions
+                                 FROM notes n LEFT JOIN interest_tastings t ON t.note_id=n.id
+                                 LEFT JOIN interests i ON i.id=t.interest_id
+                                 LEFT JOIN observations o ON o.note_id=n.id """
+            if note_id is not None:
+                query += "WHERE n.id=? "
+            return db.execute(query + "ORDER BY n.id, o.id", () if note_id is None else (note_id,)).fetchall()
+
+    def create_recipe(self, product: "Product | Tasting", draft: RecipeDraft) -> RecipeVersion:
         draft.validate()
-        if product.recipe_url:
-            kind, url, summary = "공개 레시피", product.recipe_url, product.recipe_summary
-        else:
-            kind, url, summary = "제품 설명", product.url, product.evidence
-        source = (product.key, product.korean_name or product.name, kind, url, summary)
+        source = product.recipe_source
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("PRAGMA foreign_keys = ON")
             inserted = db.execute(
@@ -572,12 +670,14 @@ class Notebook:
 
     def other_tastings(self, note_id: int, drink: str) -> list[tuple[int, Note]]:
         with closing(sqlite3.connect(self.path)) as db:
-            db.create_function("drink_name_key", 1, label_key, deterministic=True)
+            db.create_function("same_drink", 4, same_drink, deterministic=True)
             rows = db.execute(
-                "SELECT id, tasted_on, drink, body, edition, conditions FROM notes "
-                "WHERE id <> ? AND drink_name_key(drink) = ? "
-                "ORDER BY tasted_on DESC, id DESC",
-                (note_id, label_key(drink)),
+                """SELECT n.id, n.tasted_on, n.drink, n.body, n.edition, n.conditions FROM notes n
+                   LEFT JOIN interest_tastings t ON t.note_id=n.id
+                   WHERE n.id <> ? AND same_drink(n.drink, t.interest_id, ?,
+                       (SELECT interest_id FROM interest_tastings WHERE note_id=?))
+                   ORDER BY n.tasted_on DESC, n.id DESC""",
+                (note_id, drink, note_id),
             ).fetchall()
         return [(other_id, Note(*values)) for other_id, *values in rows]
 
@@ -588,20 +688,21 @@ class Notebook:
         by_note = {first_note_id: defaultdict(list), second_note_id: defaultdict(list)}
         with closing(sqlite3.connect(self.path)) as db:
             rows = db.execute(
-                "SELECT n.id, n.drink, o.descriptor, o.perceived, o.preference "
+                "SELECT n.id, n.drink, t.interest_id, o.descriptor, o.perceived, o.preference "
                 "FROM notes n LEFT JOIN observations o ON o.note_id=n.id "
+                "LEFT JOIN interest_tastings t ON t.note_id=n.id "
                 "WHERE n.id IN (?, ?) ORDER BY n.id, o.id", (first_note_id, second_note_id),
             )
-            for note_id, drink, descriptor, perceived, preference in rows:
-                drinks[note_id] = label_key(drink)
+            for note_id, drink, interest, descriptor, perceived, preference in rows:
+                drinks[note_id] = (drink, interest)
                 if descriptor is not None:
                     by_note[note_id][label_key(descriptor)].append(
                         Observation(descriptor, perceived, preference)
                     )
         if len(drinks) != 2:
             raise ValueError("비교할 시음 기록을 찾을 수 없습니다.")
-        if drinks[first_note_id] != drinks[second_note_id]:
-            raise ValueError("술 이름이 같은 시음 기록을 선택해 주세요.")
+        if not same_drink(*drinks[first_note_id], *drinks[second_note_id]):
+            raise ValueError("같은 술의 시음 기록을 선택해 주세요.")
 
         first, second = by_note[first_note_id], by_note[second_note_id]
         comparison = []
@@ -698,14 +799,10 @@ class Notebook:
         inserted = 0
         with closing(sqlite3.connect(self.path)) as db, db:
             for note in notes:
-                identity = json.dumps(
-                    (note.tasted_on, note.drink, note.body), ensure_ascii=False
-                )
-                key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
                 result = db.execute(
                     "INSERT INTO notes (tasted_on, drink, body, edition, conditions, import_key) "
                     "VALUES (?, ?, ?, '', '', ?) ON CONFLICT(import_key) DO NOTHING",
-                    (note.tasted_on, note.drink, note.body, key),
+                    (note.tasted_on, note.drink, note.body, import_key_for(note)),
                 )
                 inserted += result.rowcount
         return inserted, len(notes) - inserted

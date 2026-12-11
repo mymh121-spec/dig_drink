@@ -1,0 +1,98 @@
+import unittest
+from dataclasses import replace
+from unittest.mock import Mock, patch
+
+from app import App
+from catalog import load_catalog, review_edition_relation
+from demo import demo_notebook
+from notebook import Note, Observation
+from public_review_ui import comparison_sections
+
+
+class PublicReviewTests(unittest.TestCase):
+    def test_matching_batch_is_compared_and_other_batch_can_be_opened_as_context(self):
+        catalogue = {p.catalog_id: p for p in load_catalog()}
+        product = catalogue["kilchoman-comraich"]
+        with demo_notebook() as book:
+            interest = next(i for i in book.interests() if i.product_key == product.key)
+            [(note_id, note)] = book.interest_tastings(interest.id)
+            observations = [obs for _, obs in book.tasting_feedback(note_id)[0]]
+            before = book.path.read_bytes()
+            default = "\n".join(comparison_sections(note, observations, product)[2])
+            expanded = "\n".join(comparison_sections(note, observations, product, include_other_editions=True)[2])
+            self.assertIn("Comraich Batch 2 · 내 기록과 표기 동일", default)
+            self.assertIn("배  ｜  내 감지 못 느꼈음", default)
+            self.assertNotIn(product.reviews[0].summary, default)
+            self.assertIn(product.reviews[0].summary, expanded)
+            self.assertNotIn("체리  ｜  내 감지", expanded)
+            self.assertEqual(book.path.read_bytes(), before)
+
+    def test_vintage_is_not_inferred_from_tasting_year_or_review_issue_date(self):
+        product = next(p for p in load_catalog() if p.catalog_id == "saracco-moscato-dasti")
+        note = Note("2024-02", product.korean_name, "가상 기록", "2022년산")
+        reviews = comparison_sections(note, [], product)[2]
+        self.assertIn(product.reviews[0].url, reviews)
+        self.assertNotIn(product.reviews[1].url, reviews)
+        unknown = comparison_sections(replace(note, edition=""), [], product)[2]
+        self.assertTrue(all(r.url in unknown for r in product.reviews))
+        self.assertFalse(any("내 감지" in line for line in unknown))
+        self.assertFalse(any("표기 동일" in line for line in unknown))
+
+    def test_release_relation_preserves_identifier_type_and_all_qualifiers(self):
+        p = next(p for p in load_catalog() if p.catalog_id == "kilchoman-comraich")
+        for left, right, expected in (
+                ("배치 1번", "Comraich Batch 1", "표기 동일"), ("batch no. １０", "배치 1", "표기 다름"),
+                ("Kilchoman Comraich Batch 2", "배치 2", "표기 동일"),
+                ("Comraich Batch 10", "Comraich Batch 1", "표기 다름"),
+                ("다른 시리즈 Batch 2", "Comraich Batch 2", "표기 미확인"),
+                ("캐스크 번호 210", "Cask #210", "표기 동일"), ("캐스크 210", "Cask 211", "표기 다름"),
+                ("캐스크 0210", "Cask 210", "표기 미확인"), ("캐스크 1", "배치 1", "표기 미확인"),
+                ("캐스크 146/2007", "Comraich Batch 1", "표기 미확인"), ("2007", "빈티지 2007", "표기 미확인"),
+                ("Cask strength", "Cask 210", "표기 미확인"),
+                ("배치 1 · 캐스크 210", "Cask 210 / Batch 1", "표기 동일"),
+                ("배치 1/캐스크 146/2007", "Cask 146/2007 · Batch 1", "표기 동일"),
+                ("배치 1 · 캐스크 210", "Batch 1", "표기 미확인"),
+                ("배치 1 · 캐스크 210", "Batch 1 / Cask 211", "표기 다름")):
+            with self.subTest(left=left, right=right):
+                self.assertEqual(review_edition_relation(p, left, right), expected)
+
+    def test_saved_tasting_opens_its_review_without_writing_feedback(self):
+        with demo_notebook() as notebook:
+            interest = notebook.interests()[0]
+            [(note_id, note)] = notebook.interest_tastings(interest.id)
+            app = object.__new__(App)
+            app.root, app.status = Mock(), Mock()
+            app.notebook, app.open_id, app.open_note = notebook, note_id, note
+            before = notebook.path.read_bytes()
+            with patch("app.show_public_comparison") as show:
+                app.compare_public()
+            _, saved, records, product = show.call_args.args
+            left, producer, reviews = comparison_sections(saved, records, product)
+            self.assertIn(note.body, left)
+            self.assertIn(product.evidence, producer)
+            self.assertIn("Lauren Buzzeo", "\n".join(reviews))
+            self.assertIn("솔향  ｜  내 감지 미기록", "\n".join(reviews))
+            self.assertEqual(notebook.path.read_bytes(), before)
+
+    def test_compares_only_explicit_perception_and_preserves_multiple_sources(self):
+        product = next(p for p in load_catalog() if p.catalog_id == "sierra-nevada-pale-ale")
+        note = Note("2026-05", product.name, "자몽 껍질을 떠올렸다", "배치 A", "식후")
+        records = [Observation("솔향", "못 느꼈음", source_text="솔향이 났다", source_url="https://example.org/1"),
+                   Observation("솔향", source_text="솔향이 은은했다", source_url="https://example.org/2"),
+                   Observation("송진")]
+        left, _, reviews = comparison_sections(note, records, product)
+        self.assertIn(note.body, left)
+        for term in ("솔향  ｜  내 감지 못 느꼈음", "자몽 껍질  ｜  내 감지 미기록", "송진  ｜  내 감지 미평가",
+                     "https://example.org/1", "https://example.org/2"):
+            self.assertIn(term, "\n".join(reviews))
+        records.append(Observation("솔향", "느꼈음"))
+        self.assertIn("내 감지 응답 혼재", "\n".join(comparison_sections(note, records, product)[2]))
+
+    def test_unlinked_legacy_note_only_shows_its_own_saved_source(self):
+        note = Note("2026-03", "Sierra Nevada Pale Ale", "내 기록")
+        record = Observation("솔향", source_text="시음자가 남긴 요약", source_url="https://example.org/note")
+        _, producer, reviews = comparison_sections(note, [record], None)
+        self.assertIn("연결", producer[0])
+        self.assertIn(record.source_text, reviews)
+        self.assertNotIn("Wine Enthusiast", "\n".join(reviews))
+        self.assertIn("등록된 공개 시음평이 없습니다", comparison_sections(note, [], None)[2][0])

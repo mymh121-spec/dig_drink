@@ -29,6 +29,15 @@
   },
   {
     "catalog_id": "sierra-nevada-pale-ale",
+    "reviews": [
+      {
+        "reviewer": "Lauren Buzzeo · Wine Enthusiast",
+        "published_on": "2011-09-01",
+        "summary": "잘 익은 자몽 껍질이 먼저 떠오르고 솔향과 송진 느낌이 여운에 남았다고 기록했다.",
+        "descriptors": ["자몽 껍질", "솔향", "송진"],
+        "url": "https://www.wineenthusiast.com/buying-guide/sierra-nevada-pale-ale/"
+      }
+    ],
     "name": "Sierra Nevada Pale Ale",
     "korean_name": "시에라 네바다 페일 에일",
     "producer": "Sierra Nevada Brewing Co.",
@@ -40,7 +49,12 @@
     "ingredient_tags": ["캐스케이드 홉", "cascade hops", "홉", "hops", "캐러멜 맥아", "caramel malt", "맥아", "malt"],
     "url": "https://sierranevada.com/brews/pale-ale",
     "recipe_url": "https://sierranevada.com/blog/our-beer/pale-ale-homebrew-recipe",
-    "recipe_summary": "양조사가 공개한 홈브루 레시피는 미국식 5갤런 분량이다. 두줄보리 페일 맥아와 캐러멜 맥아를 배합하고 캐스케이드 홉을 사용한다.",
+    "recipe_summary": "양조사가 공개한 미국식 5갤런 홈브루 배합은 페일 맥아 92%, 캐러멜 맥아 8%이다. 캐스케이드 홉을 나누어 넣으며 끓임을 마칠 때 넣는 양은 2oz이다.",
+    "hop_schedule": {
+      "hop": "캐스케이드 홀콘 홉",
+      "batch_us_gallons": 5,
+      "additions_oz": [[90, 0.5], [60, 0.75], [30, 2], [0, 2]]
+    },
     "checked_on": "2026-12-01"
   },
   {
@@ -73,6 +87,8 @@
   },
   {
     "catalog_id": "appleton-estate-signature",
+    "aliases": ["애플톤 시그니처 블렌드", "Appleton Signature Blend"],
+    "price": {"krw": 58000, "ml": 750, "shop": "데일리샷 가자주류백화점 홍성점", "url": "https://dailyshot.co/m/item/31282?item=653325", "checked_on": "2026-12-11", "available": true},
     "name": "Appleton Estate Signature Rum",
     "korean_name": "애플턴 에스테이트 시그니처 럼",
     "producer": "Appleton Estate",
@@ -130,6 +146,20 @@
   },
   {
     "catalog_id": "kilchoman-comraich",
+    "reviews": [
+      {
+        "reviewer": "HPN · Kilchomania", "published_on": "2021-11-08", "edition": "Comraich Batch 1",
+        "summary": "피트 연기와 건포도 향을 맡았고, 맛에서는 체리와 후추를 느꼈다고 적었다.",
+        "descriptors": ["피트 연기", "건포도", "체리", "후추"],
+        "url": "https://www.kilchomania.com/en/comparison-tasting-comraich-batch-no-1-4/"
+      },
+      {
+        "reviewer": "HPN · Kilchomania", "published_on": "2021-11-08", "edition": "Comraich Batch 2",
+        "summary": "피트 연기는 은은하고, 입안에서는 사과와 배를 졸인 듯한 단맛과 바닐라가 느껴졌다고 적었다.",
+        "descriptors": ["피트 연기", "사과", "배", "바닐라"],
+        "url": "https://www.kilchomania.com/en/comparison-tasting-comraich-batch-no-1-4/"
+      }
+    ],
     "name": "Kilchoman Comraich",
     "korean_name": "킬호만 콤라익",
     "producer": "Kilchoman Distillery",
@@ -163,6 +193,26 @@
     ]
   },
   {
+    "catalog_id": "gamhongro-40",
+    "name": "Gamhongro", "korean_name": "감홍로",
+    "aliases": ["감홍로 40도"],
+    "producer": "농업회사법인㈜감홍로", "country": "한국", "category": "일반 증류주",
+    "evidence": "생산자는 감홍로를 여러 약재의 향이 어우러지는 40도 증류주로 소개한다.",
+    "tags": ["전통주", "감홍로 40도"], "flavor_tags": ["약재 향"],
+    "url": "https://beerlikeit.com/jb/bth/1190", "checked_on": "2026-12-11",
+    "traditional_liquor_source": "https://ktlea.co.kr/kor/asp/member/detail.asp?seq=45",
+    "price": {"krw": 45000, "ml": 400, "shop": "데일리샷 국밥쟁이&오렌지보틀 강남역점", "url": "https://dailyshot.co/m/item/5862?item=121270", "checked_on": "2026-12-11", "available": true}
+  },
+  {
+    "catalog_id": "solsongju-13",
+    "name": "솔송주 13%", "korean_name": "솔송주 13도", "aliases": ["솔송주", "솔송주 13"],
+    "producer": "농업회사법인 솔송주", "country": "한국", "category": "약주",
+    "evidence": "생산자는 13도 제품의 특징으로 솔향을 꼽는다. 750mL 제품 설명에 햅쌀과 솔잎, 송순을 재료로 밝힌다.",
+    "tags": ["전통주", "함양"], "flavor_tags": ["솔향"], "ingredient_tags": ["쌀", "햅쌀", "솔잎", "송순"],
+    "url": "https://www.solsongju.com/goods/goods_list.php?cateCd=001", "checked_on": "2026-12-11",
+    "traditional_liquor_source": "https://ktlea.co.kr/kor/asp/member/detail.asp?seq=17"
+  },
+  {
     "catalog_id": "gorilla-busan-pale-ale",
     "name": "Busan Pale Ale",
     "korean_name": "부산 페일 에일",
@@ -175,5 +225,73 @@
     "ingredient_tags": ["시트라 홉", "Citra hops", "홉", "hops"],
     "url": "https://www.gorillabrewingcompany.com/busan-pale-ale",
     "checked_on": "2026-12-01"
+  },
+  {
+    "catalog_id": "tamnavulin-sherry-cask",
+    "name": "Tamnavulin Sherry Cask Edition", "korean_name": "탐나불린 셰리 캐스크",
+    "aliases": ["탐나불린 쉐리 캐스크", "Tamnavulin Sherry Cask"],
+    "producer": "Tamnavulin Distillery", "country": "영국", "category": "위스키",
+    "evidence": "버번 캐스크에서 숙성한 뒤 셰리 캐스크에서 마무리한다. 증류소는 향에서 바닐라, 바나나와 밀크초콜릿을, 맛에서 건포도와 오렌지를 꼽는다.",
+    "tags": ["싱글 몰트", "셰리"], "flavor_tags": ["바닐라", "바나나", "밀크초콜릿", "건포도", "오렌지"],
+    "url": "https://www.tamnavulinwhisky.com/en-gb/our-whisky/core-collection/sherry-cask-edition/", "checked_on": "2026-12-11",
+    "price": {"krw": 49800, "ml": 700, "shop": "데일리샷 CU 강남푸르지오점", "url": "https://dailyshot.co/m/item/4330", "checked_on": "2026-12-11", "available": true}
+  },
+  {
+    "catalog_id": "redbreast-lustau",
+    "name": "Redbreast Lustau Edition", "korean_name": "레드브레스트 루스타우 에디션",
+    "aliases": ["레드브레스트 루스타우", "Redbreast Lustau"],
+    "producer": "Midleton Distillery", "country": "아일랜드", "category": "위스키",
+    "evidence": "미들턴은 올로로소 셰리 캐스크에서 피니시한 이 제품에서 건자두, 대추야자, 무화과와 향신료를 묘사한다. 여운에는 단맛이 남는다.",
+    "tags": ["셰리", "올로로소"], "flavor_tags": ["말린 과일", "건자두", "대추야자", "무화과", "향신료", "단맛"],
+    "url": "https://www.redbreastwhiskey.com/en-us/whiskey-collections/redbreast-lustau-whiskey/", "checked_on": "2026-12-11",
+    "price": {"krw": 159000, "ml": 700, "shop": "데일리샷 고래맥주창고 방이점", "url": "https://dailyshot.co/m/item/28963", "checked_on": "2026-12-11", "available": false}
+  },
+  {
+    "catalog_id": "kilchoman-loch-gorm-2026",
+    "name": "Kilchoman Loch Gorm 2026", "korean_name": "킬호만 로크 곰 2026",
+    "aliases": ["킬호만 로크 곰 2026 에디션 10년", "킬호만 로크곰 2026 10년"],
+    "producer": "Kilchoman Distillery", "country": "영국", "category": "위스키",
+    "evidence": "2026년판은 올로로소 셰리 캐스크에서 최소 10년 숙성했다. 증류소는 진한 과실, 다크초콜릿과 피트 연기를 묘사한다.",
+    "tags": ["올로로소", "셰리"], "flavor_tags": ["과실", "다크초콜릿", "피트", "스모키"],
+    "url": "https://www.kilchomandistillery.com/our-whisky/loch-gorm/", "checked_on": "2026-12-11"
+  },
+  {
+    "catalog_id": "saracco-moscato-dasti",
+    "reviews": [
+      {
+        "reviewer": "Jeff Porter · Wine Enthusiast", "published_on": "2023-09-01", "edition": "빈티지 2022",
+        "summary": "복숭아와 민트 향을 짚었다. 단맛이 있으면서 산미 덕분에 산뜻하다고 평했다.",
+        "descriptors": ["복숭아", "민트", "단맛", "산미"],
+        "url": "https://www.wineenthusiast.com/buying-guide/saracco-2022-moscato-moscato-dasti/"
+      },
+      {
+        "reviewer": "Jeff Porter · Wine Enthusiast", "published_on": "2025-07-01", "edition": "빈티지 2024",
+        "summary": "꽃과 핵과류 향을 묘사했고, 기포가 단맛과 어우러지는 점을 짚었다.",
+        "descriptors": ["꽃향", "핵과류", "단맛", "기포"],
+        "url": "https://www.wineenthusiast.com/buying-guide/saracco-2024-moscato-moscato-dasti/"
+      }
+    ],
+    "name": "Paolo Saracco Moscato d'Asti", "korean_name": "파올로 사라코 모스카토 다스티",
+    "aliases": ["사라코 모스카토 다스티", "Saracco Moscato d'Asti"],
+    "producer": "Paolo Saracco", "country": "이탈리아", "category": "와인",
+    "evidence": "생산자는 모스카토 다스티에서 오렌지와 복숭아 향, 단맛을 설명한다.",
+    "tags": ["모스카토", "스파클링"], "flavor_tags": ["오렌지", "복숭아", "단맛"],
+    "url": "https://paolosaracco.it/en/wines-saracco-piedmont/moscato-d-asti-docg-saracco", "checked_on": "2026-12-11",
+    "price": {"krw": 35000, "ml": 750, "shop": "데일리샷 캐스크앤뀌베 바틀샵&바 (빈티지 미지정)", "url": "https://dailyshot.co/m/item/5023?item=652974", "checked_on": "2026-12-11", "available": true}
+  },
+  {
+    "catalog_id": "sipsmith-sloe-gin",
+    "name": "Sipsmith Sloe Gin", "korean_name": "십스미스 슬로 진",
+    "aliases": ["십스미스 슬로진", "십스미스 슬로우 진", "슬로 진", "슬로진"],
+    "producer": "Sipsmith", "country": "영국", "category": "리큐르",
+    "evidence": "런던 드라이 진에 슬로 열매를 침출한다. 생산자는 레드커런트 향과 체리, 카시스를 떠올리는 맛을 설명한다. 열매 수확 연도에 따라 향미가 달라진다.",
+    "tags": ["슬로 진", "과실 리큐르", "침출"],
+    "flavor_tags": ["레드커런트", "체리", "카시스"],
+    "ingredient_tags": ["슬로 열매", "런던 드라이 진"],
+    "url": "https://sipsmith.com/product/sloe-gin/",
+    "recipe_url": "https://sipsmith.com/how-to-make-the-perfect-sloe-gin/",
+    "recipe_summary": "생산자가 소개한 가정용 배합은 진 700mL에 슬로 열매 약 250~300g이다. 2~3개월 침출한 뒤 거르고 시럽이나 꿀로 단맛을 맞춘다.",
+    "fruit_infusion": {"base": "진", "fruit": "슬로 열매", "base_ml": 700, "fruit_min_g": 250, "fruit_max_g": 300},
+    "checked_on": "2026-12-11"
   }
 ]

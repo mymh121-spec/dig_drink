@@ -1,6 +1,19 @@
 import tkinter as tk
 import webbrowser
+from datetime import date
 from tkinter import ttk
+
+
+def open_retailer_link(link):
+    return open_shop_page(link.name, link.url)
+
+
+def open_shop_page(name, url):
+    try:
+        opened = webbrowser.open_new_tab(url)
+    except (OSError, webbrowser.Error):
+        opened = False
+    return f"{name} 페이지를 열었습니다." if opened else f"{name} 페이지를 열지 못했습니다."
 
 
 def show_retailers(parent, product, links):
@@ -13,7 +26,11 @@ def show_retailers(parent, product, links):
     frame.pack(fill="both", expand=True)
     frame.columnconfigure(1, weight=1)
     status = tk.StringVar(window)
-    ttk.Label(frame, text="국내 재고와 가격은 미확인입니다.").grid(
+    price = (f"기록한 한 병 가격 · {product.price.description(date.today())}" if product.price
+             else "기록한 한 병 가격이 없습니다.")
+    if product.other_prices:
+        price += f"\n제품 상세에서 매장·규격별 관측 {len(product.observed_prices)}건을 볼 수 있습니다."
+    ttk.Label(frame, text=price + "\n현재 가격과 재고는 판매 페이지에서 확인하세요.", wraplength=520).grid(
         row=0, column=0, columnspan=3, sticky="w", pady=(0, 8)
     )
 
@@ -36,18 +53,11 @@ def show_retailers(parent, product, links):
             row=row, column=2, sticky="ew", padx=(8, 0)
         )
 
-    def open_link(link):
-        try:
-            opened = webbrowser.open_new_tab(link.url)
-        except (OSError, webbrowser.Error):
-            opened = False
-        status.set(f"{link.name} 페이지를 열었습니다." if opened else "브라우저를 열지 못했습니다.")
-
     ttk.Separator(frame).grid(row=3, column=0, columnspan=3, sticky="ew", pady=10)
     for row, link in enumerate(links, 4):
         ttk.Label(frame, text=link.name).grid(row=row, column=0, sticky="w", padx=(0, 10))
         ttk.Label(frame, text=link.hint, wraplength=320).grid(row=row, column=1, sticky="w", pady=5)
-        ttk.Button(frame, text=link.action, command=lambda selected=link: open_link(selected)).grid(
+        ttk.Button(frame, text=link.action, command=lambda selected=link: status.set(open_retailer_link(selected))).grid(
             row=row, column=2, sticky="ew", padx=(8, 0)
         )
     footer = len(links) + 4

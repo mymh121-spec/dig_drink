@@ -1,17 +1,18 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory, gettempdir
 
-from catalog import load_catalog
+from catalog import BottlePrice, load_catalog
 from notebook import Note, Notebook, Observation, RecipeDraft
 
 
 @contextmanager
 def demo_notebook() -> Iterator[Notebook]:
     """Open an isolated, disposable notebook of fictional tasting records."""
-    product = next((item for item in load_catalog()
-                    if item.catalog_id == "sierra-nevada-pale-ale"), None)
+    catalog = {item.catalog_id: item for item in load_catalog()}
+    product = catalog.get("sierra-nevada-pale-ale")
     if product is None or not product.recipe_url:
         raise ValueError("시연에 필요한 페일 에일 제품과 공개 레시피 자료를 찾을 수 없습니다.")
 
@@ -24,6 +25,17 @@ def demo_notebook() -> Iterator[Notebook]:
 
     with TemporaryDirectory(prefix="dig_drink_demo_", dir=temp_root) as directory:
         book = Notebook(Path(directory) / "demo.sqlite3")
+        for shop, total, bottles in (("가", 4000, 1), ("나", 6000, 1), ("가", 10500, 3)):
+            book.save_bottle_price(product, BottlePrice(total, 500, f"시연 가상 매장 {shop}",
+                                   "https://retail.example.invalid/demo", date.today().isoformat(), True,
+                                   bottles=bottles, edition="시연 배치 A"))
+        whisky = catalog.get("kilchoman-comraich")
+        if whisky and whisky.reviews:
+            whisky_interest, _ = book.save_interest(whisky, "같은 위스키의 배치별 시음평을 비교해 보고 싶다.")
+            tasting = book.save(Note("2026-06-14", whisky.korean_name, "사과 향은 느꼈고 배 향은 찾지 못했다.",
+                                     "배치 2", "물 없이 첫 잔"), interest_id=whisky_interest)
+            book.save_observation(tasting, Observation("사과", "느꼈음"))
+            book.save_observation(tasting, Observation("배", "못 느꼈음"))
         interest_id, _ = book.save_interest(product, "감귤과 솔향을 함께 묘사한 맥주를 마셔 보고 싶다.")
         book.save(Note(
             "2026-05-02", product.korean_name, "첫 모금을 마신 뒤, 잔을 잠시 두고 향을 다시 맡았다.",
@@ -36,7 +48,7 @@ def demo_notebook() -> Iterator[Notebook]:
         ))
         first_tasting = book.save(Note(
             "2026-05-09", "가상 물결 에일",
-            "첫 향은 귤껍질처럼 산뜻해서 좋았다. 뒤이어 남는 솔향은 내게 조금 강했다.",
+            "첫 향은 귤껍질처럼 산뜻해서 좋았다. 복숭아 향도 좋았다. 뒤이어 남는 솔향은 내게 조금 강했다.",
             "시연 배치 A", "식사 전, 냉장고에서 꺼낸 직후",
         ))
         book.save_observation(first_tasting, Observation("감귤", "느꼈음", "좋았음"))

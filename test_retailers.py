@@ -80,14 +80,27 @@ class RetailerLinksTests(unittest.TestCase):
             first.clear()
             self.assertEqual(retailer_links(self.product), expected)
 
-    def test_every_bundled_product_offers_four_distinct_outlets(self):
+    def test_bundled_searches_include_naver_only_for_documented_traditional_liquor(self):
         products = load_catalog()
-        self.assertTrue(products)
+        self.assertTrue(any(p.catalog_id == "gamhongro-40" and p.traditional_liquor_source for p in products))
+        self.assertTrue(any(p.country == "한국" and not p.traditional_liquor_source for p in products))
         for product in products:
             with self.subTest(product=product.name):
                 links = retailer_links(product)
-                self.assertEqual(len(links), 4)
-                self.assertEqual({link.name for link in links}, RETAILERS)
+                expected = RETAILERS | ({"네이버"} if product.traditional_liquor_source else set())
+                self.assertEqual(len(links), len(expected))
+                self.assertEqual({link.name for link in links}, expected)
+
+    def test_naver_query_only_contains_encoded_product_name_and_fixed_traditional_term(self):
+        domestic = replace(self.product, country="대한민국", category="전통주", tags=("전통주",))
+        self.assertNotIn("네이버", [link.name for link in retailer_links(domestic)])
+        for name in (domestic.korean_name, ""):
+            verified = replace(domestic, korean_name=name, traditional_liquor_source="https://example.org/reference")
+            link = next(link for link in retailer_links(verified) if link.name == "네이버")
+            url = urlsplit(link.url)
+            self.assertEqual((url.scheme, url.netloc, url.path, url.fragment),
+                             ("https", "search.naver.com", "/search.naver", ""))
+            self.assertEqual(parse_qs(url.query), {"query": [(name or verified.name) + " 전통주"]})
 
 
 if __name__ == "__main__":

@@ -1,9 +1,13 @@
 import unittest
 from dataclasses import replace
-from unittest.mock import Mock
+from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
 
 from app import CatalogDialog
-from catalog import Product
+from catalog import BottlePrice, Product, load_catalog
+from notebook import FlavorSummary, Note, Notebook
 
 
 class ResultList:
@@ -46,6 +50,8 @@ class DrinkConversationTests(unittest.TestCase):
         self.dialog.products = [pale, self.gin, self.beer, self.other_gin]
         self.dialog.matches = []
         self.dialog.preference_matches = []
+        self.dialog.discovery_mode = False
+        self.dialog.discoveries = {}
         self.dialog.request_text = Mock()
         self.dialog.status = Mock()
         self.dialog.reply = Mock()
@@ -67,6 +73,179 @@ class DrinkConversationTests(unittest.TestCase):
         self.dialog.notebook.save_interest.assert_not_called()
         self.dialog.submit_request("이 술을 관심 목록에 담아줘")
         self.dialog.notebook.save_interest.assert_called_once_with(self.gin)
+
+    def test_retailer_requests_open_the_public_name_and_keep_the_product_selected(self):
+        self.dialog.products = load_catalog()
+        with patch("retailer_ui.webbrowser.open_new_tab", return_value=True) as browser:
+            self.dialog.submit_request("전통주 찾아줘")
+            self.assertTrue({"gamhongro-40", "solsongju-13"} <= {p.catalog_id for p in self.dialog.matches})
+            browser.assert_not_called()
+            self.dialog.submit_request("감홍로 보여줘")
+            self.dialog.submit_request("네이버에서 검색해줘")
+            self.assertIn("search.naver.com/search.naver?", browser.call_args.args[0])
+            self.dialog.submit_request("부산 페일 에일을 키햐에서 가격 검색해줘")
+            self.assertIn("m.kihya.com/goods/goods_search.php?", browser.call_args.args[0])
+            self.dialog.submit_request("첫 번째 술 데일리샷에서 찾아줘")
+            self.assertIn("dailyshot.co/m/search/result?", browser.call_args.args[0])
+            self.dialog.submit_request("이 술 네이버에서 검색해줘")
+            self.assertEqual(browser.call_count, 3)
+            self.assertIn("전통주 분류", self.dialog.reply.set.call_args.args[0])
+            self.dialog.submit_request("네이버에서 감홍로 40도 검색해줘")
+            self.assertEqual(browser.call_count, 4)
+            self.assertEqual(self.dialog.matches[self.dialog.listing.curselection()[0]].catalog_id, "gamhongro-40")
+
+    def test_retailer_request_needs_a_product_and_never_sends_arbitrary_input(self):
+        with patch("retailer_ui.webbrowser.open_new_tab") as browser:
+            self.dialog.submit_request("키햐에서 검색해줘")
+            self.dialog.submit_request("미국 맥주 추천해줘")
+            self.dialog.submit_request("데일리샷에서 검색해줘")
+            self.dialog.submit_request("2번")
+            self.dialog.submit_request("네이버에서 내 개인 메모 검색해줘")
+            browser.assert_not_called()
+            with patch.object(self.dialog, "open_retailers") as show:
+                self.dialog.submit_request("판매처 보여줘")
+                show.assert_called_once()
+            browser.side_effect = OSError("no browser")
+            self.dialog.submit_request("키햐에서 검색해줘")
+            self.assertIn("열지 못했습니다", self.dialog.reply.set.call_args.args[0])
+
+    def test_discovery_budget_reason_price_and_recommendation_after_a_tasting(self):
+        with TemporaryDirectory() as directory:
+            book = Notebook(Path(directory) / "fiction.sqlite3")
+            book.save(Note("2026-03-01", "가상 시음주", "감귤 향이 좋았다."))
+            price = BottlePrice(35000, 500, "가상 매장", "https://example.org/shop", date.today().isoformat(), True)
+            beer = replace(self.beer, price=price)
+            gin = replace(self.other_gin, price=replace(price, krw=57000))
+            self.dialog.products = [beer, gin]
+            self.dialog.notebook = book
+            self.dialog.submit_request("내 시음 기록을 보고 아직 안 마신 술을 5만원 이하로 추천해줘")
+            self.assertEqual(self.dialog.matches, [beer])
+            self.assertIn("35,000원", self.dialog.listing.rows[0])
+            self.dialog.submit_request("왜 추천했어?")
+            self.dialog.detail.yview.assert_called_with("recommendation_reason")
+            self.assertIn("2026-03-01 · 가상 시음주", self.dialog.discoveries[beer.key].evidence_text())
+            self.dialog.submit_request("가격은?")
+            self.assertIn("35,000원 / 500mL", self.dialog.reply.set.call_args.args[0])
+            self.dialog.submit_request("예산 6만원")
+            self.assertEqual(self.dialog.matches, [beer, gin])
+            self.dialog.submit_request("가격대가 어떻게 돼?")
+            self.assertIn("35,000~57,000원", self.dialog.reply.set.call_args.args[0])
+            self.dialog.submit_request("그중에서 핀란드 진")
+            self.assertEqual(self.dialog.matches, [gin])
+            book.save(Note("2026-04-01", gin.name, "시음했다."))
+            self.dialog.submit_request("마셔 본 적 없는 술 중에서 한 병에 6만원 이하로 좁혀줘")
+            self.assertEqual(self.dialog.matches, [beer])
+
+    def test_range_reply_reports_a_qualifying_offer_after_compound_won_followup(self):
+        with TemporaryDirectory() as directory:
+            book = Notebook(Path(directory) / "offers.sqlite3")
+            book.save(Note("2026-03-01", "가상 시음주", "감귤 향이 좋았다."))
+            small = BottlePrice(35000, 375, "가상 A", "https://example.org/a", date.today().isoformat(), True)
+            large = replace(small, krw=49000, ml=700, shop="가상 B", edition="배치 2")
+            for quote in (small, large, replace(small, krw=29000, bottles=2)):
+                book.save_bottle_price(self.beer, quote)
+            self.dialog.notebook = book
+            self.dialog.products = book.catalog_with_prices([self.beer])
+            self.dialog.submit_request("아직 안 마신 맥주 3만 5천원 이하로 추천해줘")
+            self.assertIn("35,000원 / 375mL", self.dialog.listing.rows[0])
+            self.dialog.submit_request("예산 4만 5천원부터 5만원까지")
+            self.assertIn("49,000원 / 700mL", self.dialog.listing.rows[0])
+            with patch("retailer_ui.webbrowser.open_new_tab", return_value=True):
+                self.dialog.submit_request("가상 라거 키햐에서 검색해줘")
+            self.assertTrue(self.dialog.discovery_mode)
+            self.dialog.submit_request("가격은?")
+            response = self.dialog.reply.set.call_args.args[0]
+            for term in ("49,000원", "가상 B", "배치 2"):
+                self.assertIn(term, response)
+
+    def test_personal_recommendations_apply_country_category_and_positive_feedback(self):
+        local = replace(self.beer, country="한국")
+        mixed = replace(local, name="Mixed", korean_name="가상 혼합", flavor_tags=("감귤", "솔향"))
+        disliked = replace(local, name="Pine", korean_name="가상 솔맥주", flavor_tags=("솔향",))
+        self.dialog.products.extend([local, mixed, disliked, replace(self.other_gin, country="한국")])
+        liked = FlavorSummary("감귤", (), {}, {"좋았음": 1})
+        self.dialog.notebook.flavor_summary.return_value = [liked, FlavorSummary("솔향", (), {}, {"아쉬웠음": 1})]
+        for request in ("내 취향에 맞는 국내 맥주 추천해줘", "국내 맥주 중에서 내 취향에 맞는 술 추천해줘"):
+            with self.subTest(request=request):
+                self.dialog.submit_request(request)
+                self.assertEqual(self.dialog.matches, [local])
+                [row] = self.dialog.preference_matches
+                self.assertEqual((row.product, row.matches), (local, (liked,)))
+        with TemporaryDirectory() as directory:
+            self.dialog.notebook = Notebook(Path(directory) / "fiction.sqlite3")
+            self.dialog.notebook.save(Note("2026-03-01", "가상 시음주", "감귤 향이 좋았다."))
+            self.dialog.submit_request("내 취향에 맞는 1만원 이하 국내 맥주 추천해줘")
+        self.assertEqual(self.dialog.matches, [])
+        self.assertIn("가격", self.dialog.reply.set.call_args.args[0])
+        self.assertEqual(self.dialog.listing.curselection(), ())
+
+    def test_narrowed_preference_evidence_is_for_the_selected_product_and_new_search_resets_it(self):
+        citrus = FlavorSummary("감귤", (), {}, {"좋았음": 1})
+        pine = FlavorSummary("솔향", (), {}, {"좋았음": 1})
+        self.dialog.notebook.flavor_summary.return_value = [citrus, pine]
+        self.dialog.submit_request("내 취향에 맞는 술 추천해줘")
+        self.dialog.submit_request("그중에서 미국 맥주")
+        self.dialog.submit_request("그중에서 감귤 향이 나는 걸로")
+        self.assertEqual(self.dialog.matches, [self.beer])
+        with patch("app.show_flavor_summary") as show:
+            self.dialog.submit_request("왜 추천했어?")
+            show.assert_called_once_with(self.dialog, (citrus,), title=f"{self.beer.korean_name} · 내 시음 근거")
+            self.dialog.submit_request("감귤 향이 나는 핀란드 진")
+            self.assertEqual(self.dialog.matches, [self.other_gin])
+            self.assertEqual(self.dialog.preference_matches, [])
+            self.dialog.submit_request("왜 추천했어?")
+            self.assertEqual(show.call_count, 1)
+
+    def test_unsupported_refinement_retains_scope_but_clears_selection(self):
+        self.dialog.submit_request("미국 맥주")
+        previous = list(self.dialog.matches)
+        self.dialog.submit_request("첫 번째")
+        self.dialog.submit_request("그중에서 1만원 이하")
+        self.assertEqual(self.dialog.matches, previous)
+        self.assertIn("가격", self.dialog.reply.set.call_args.args[0])
+        self.assertFalse(self.dialog.listing.curselection())
+        self.dialog.submit_request("관심 목록에 담아줘")
+        self.dialog.notebook.save_interest.assert_not_called()
+        self.dialog.submit_request("그중에서 솔향 나는 걸로")
+        self.assertEqual(self.dialog.matches, [previous[0]])
+
+    def test_release_search_filters_the_detail_and_followup_history(self):
+        from catalog import load_catalog
+        self.dialog.products = load_catalog()
+        self.dialog.conversational = True
+        for query, label in (("킬호만 419/2007 찾아줘", "Comraich Batch 1"), ("스톤 단종", "Stone Ruination IPA 오리지널")):
+            self.dialog.submit_request(query)
+            [product] = self.dialog.matches
+            [release] = self.dialog.visible_releases(product)
+            self.assertEqual(release.label, label)
+            with patch("app.show_release_history") as show:
+                self.dialog.open_releases()
+                show.assert_called_once_with(self.dialog, product, (release,))
+        self.dialog.submit_request("킬호만 419/2007")
+        self.dialog.submit_request("그중에서 배치 2")
+        self.assertFalse(self.dialog.matches)
+
+    def test_personal_followup_only_considers_current_candidates(self):
+        self.dialog.notebook.flavor_summary.return_value = [FlavorSummary("감귤", (), {}, {"좋았음": 1})]
+        self.dialog.submit_request("미국 맥주")
+        self.dialog.submit_request("그중에서 내 취향에 맞는 술 추천해줘")
+        self.assertEqual(self.dialog.matches, [self.beer])
+        self.dialog.submit_request("그중에서 핀란드 진")
+        self.assertEqual(self.dialog.matches, [])
+        self.dialog.submit_request("그중에서 내 취향에 맞는 술 추천해줘")
+        self.assertEqual(self.dialog.matches, [])
+        self.assertEqual(self.dialog.preference_matches, [])
+
+    def test_ambiguous_name_preserves_matching_evidence_for_a_numbered_followup(self):
+        liked = FlavorSummary("감귤", (), {}, {"좋았음": 2})
+        self.dialog.notebook.flavor_summary.return_value = [liked, FlavorSummary("솔향", (), {}, {"좋았음": 1})]
+        self.dialog.submit_request("내 취향에 맞는 술 추천해줘")
+        self.dialog.submit_request("가상 보여줘")
+        self.assertEqual(self.dialog.matches, [self.dialog.products[0], self.gin, self.beer])
+        self.dialog.submit_request("세 번째")
+        with patch("app.show_flavor_summary") as show:
+            self.dialog.submit_request("왜 추천했어?")
+            show.assert_called_once_with(self.dialog, (liked,), title=f"{self.beer.korean_name} · 내 시음 근거")
 
     def test_no_match_or_uncertain_request_cannot_save_an_earlier_product(self):
         for request in ("미국 럼", "가격 1만원 이하인 술"):

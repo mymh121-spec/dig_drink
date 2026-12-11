@@ -53,6 +53,7 @@ class CatalogTests(unittest.TestCase):
             del record["releases"]
             del record["flavor_tags"]
             del record["ingredient_tags"]
+            del record["traditional_liquor_source"]
         self.write_data(records)
         legacy_products = load_catalog(self.path)
         self.assertCountEqual(legacy_products, [replace(p, flavor_tags=()) for p in self.products])
@@ -79,6 +80,40 @@ class CatalogTests(unittest.TestCase):
         self.write_data([record, {**asdict(self.beer), "catalog_id": "sample-gin"}])
         with self.assertRaises(ValueError):
             load_catalog(self.path)
+
+    def test_traditional_liquor_classification_requires_a_domestic_product_and_source_url(self):
+        domestic = {**asdict(self.gin), "country": "대한민국", "catalog_id": "example"}
+        for source, country in ((True, "한국"), ("file:///tmp/ref", "한국"), ("https://example.org/source", "핀란드")):
+            with self.subTest(source=source, country=country):
+                self.write_data([{**domestic, "traditional_liquor_source": source, "country": country}])
+                with self.assertRaises(ValueError):
+                    load_catalog(self.path)
+
+    def test_hop_schedule_requires_a_sourced_beer_and_unique_positive_additions(self):
+        record = {**asdict(self.beer), "catalog_id": "sample-beer", "recipe_url": "https://example.org/recipe",
+                  "recipe_summary": "가상 공개 배합"}
+        schedule = {"batch_us_gallons": 5, "hop": "가상 홉", "additions_oz": [[0, 2], [90, 0.5]]}
+        self.write_data([{**record, "hop_schedule": schedule}])
+        self.assertEqual(load_catalog(self.path)[0].hop_schedule.additions_oz, ((90, 0.5), (0, 2)))
+        for fields, change in (({"category": "진"}, {}), ({"recipe_url": "", "recipe_summary": ""}, {}),
+                               ({}, {"batch_us_gallons": 0}), ({}, {"additions_oz": [[0, 2], [0, 1]]}),
+                               ({}, {"additions_oz": [[2, True]]}), ({}, {"hop": " "})):
+            self.write_data([{**record, **fields, "hop_schedule": {**schedule, **change}}])
+            with self.subTest(fields=fields, change=change), self.assertRaises(ValueError):
+                load_catalog(self.path)
+
+    def test_fruit_infusion_requires_a_source_and_valid_weight_interval(self):
+        source = {**asdict(self.gin), "catalog_id": "sample-infusion", "category": "리큐르",
+                  "recipe_url": "https://example.org/infusion", "recipe_summary": "가상 공개 배합"}
+        amounts = {"base": "진", "fruit": "과실", "base_ml": 700, "fruit_min_g": 250, "fruit_max_g": 300}
+        self.write_data([{**source, "fruit_infusion": amounts}])
+        self.assertEqual(load_catalog(self.path)[0].fruit_infusion.fruit_grams(350), (125, 150))
+        for fields, change in (({"category": "진"}, {}), ({"recipe_url": "", "recipe_summary": ""}, {}),
+                               ({}, {"fruit": " "}), ({}, {"base_ml": 0}), ({}, {"fruit_min_g": 301}),
+                               ({}, {"fruit_min_g": True}), ({}, {"fruit_max_g": "300"})):
+            self.write_data([{**source, **fields, "fruit_infusion": {**amounts, **change}}])
+            with self.subTest(fields=fields, change=change), self.assertRaises(ValueError):
+                load_catalog(self.path)
 
     def test_malformed_json_and_invalid_records_are_rejected(self):
         self.path.write_text("[", encoding="utf-8")

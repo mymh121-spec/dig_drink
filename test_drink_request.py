@@ -2,7 +2,7 @@ import unittest
 from dataclasses import replace
 
 from catalog import Product, load_catalog
-from drink_request import recommend, selection_index
+from drink_request import preference_query, recommend, selection_index
 
 
 class DrinkRequestTests(unittest.TestCase):
@@ -17,6 +17,38 @@ class DrinkRequestTests(unittest.TestCase):
         self.rum = replace(self.pale, name="Fictional Rum", korean_name="가상 럼",
                            country="자메이카", category="럼", tags=("복숭아",), flavor_tags=("복숭아",))
         self.catalog = [self.other, self.rum, self.pale]
+
+    def test_preference_queries_preserve_conditions_before_and_after_the_preference_phrase(self):
+        cases = (
+            ("내 취향에 맞는 국내 맥주 추천해줘", "국내 맥주"),
+            ("국내 맥주 중에서 내 취향에 맞는 술 추천해줘", "국내 맥주"),
+            ("내가 좋아할 만한 럼 추천해 줘", "럼"),
+            ("미국맥주중에서내취향에맞는솔향나는걸로골라줘", "미국맥주 솔향나는걸로"),
+            ("미국 맥주 중 내 취향에 맞는 감귤, 솔향 나는 걸 보여줘", "미국 맥주 감귤, 솔향 나는 걸"),
+            ("꿀이 들어간 맥주 가운데 내가 좋아하는 제품을 찾아주세요", "꿀이 들어간 맥주"),
+        )
+        for request, conditions in cases:
+            with self.subTest(request=request):
+                self.assertEqual(preference_query(request), conditions)
+        honey_beer = replace(self.pale, ingredient_tags=("꿀",))
+        self.assertEqual(recommend([honey_beer, self.other], preference_query(cases[-1][0])).products, (honey_beer,))
+        self.assertEqual(recommend(self.catalog, preference_query(cases[-2][0])).products, (self.pale,))
+
+    def test_plain_preference_and_unrelated_or_unsupported_requests_stay_distinct(self):
+        for request in ("내 취향에 맞는 술 추천해줘", "내취향맞는제품을골라줘", "내 취향대로",
+                        "내 취향으로 보여 줘요!", "내가 좋아할 만한 걸로", "내가 좋아하는 술 찾아줘"):
+            with self.subTest(request=request):
+                self.assertEqual(preference_query(request), "")
+        for request in ("감귤 맥주 추천해줘", "내 취향에 안 맞는 맥주", "친구가 좋아할 만한 술", "국내 취향에 맞는 맥주"):
+            with self.subTest(request=request):
+                self.assertIsNone(preference_query(request))
+        for request, constraint in (("내가 좋아하는 술 말고 미국 맥주", "제외 조건"),
+                                    ("내 취향에 맞는 3만원 이하 맥주 추천해줘", "가격과 예산"),
+                                    ("내 취향에 맞는 솔향이 폭발하는 맥주", "연결하지 못했습니다")):
+            with self.subTest(request=request):
+                answer = recommend(self.catalog, preference_query(request))
+                self.assertFalse(answer.products)
+                self.assertIn(constraint, answer.message)
 
     def test_country_category_and_sensory_conditions_allow_korean_conversational_forms(self):
         for query in ("솔향 나는 미국 맥주를 찾고 싶어", "미국 맥주 중에 솔향 나는 걸 추천해줘",
@@ -92,6 +124,14 @@ class DrinkRequestTests(unittest.TestCase):
         ):
             with self.subTest(query=query):
                 self.assertEqual(recommend(catalog, query).products, expected)
+
+    def test_production_verbs_require_evidence_of_an_ingredient(self):
+        products = load_catalog()
+        for verb in ("만든", "제조한", "양조한", "증류한"):
+            with self.subTest(verb=verb):
+                self.assertFalse(recommend(products, f"복숭아로 {verb} 럼").products)
+                self.assertTrue(recommend(products, f"호밀로 {verb} 진").products)
+        self.assertTrue(recommend(products, "복숭아 향이 나는 럼").products)
 
     def test_bundled_examples_yield_only_the_matching_public_evidence(self):
         catalog = load_catalog()

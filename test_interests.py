@@ -39,6 +39,20 @@ class InterestTests(unittest.TestCase):
                          (self.product.country, self.product.category, self.product.url, reason, 0))
         self.assertEqual(date.fromisoformat(saved.added_on).isoformat(), saved.added_on)
 
+    def test_retastings_use_link_identity_with_a_fallback_for_old_notes(self):
+        linked, _ = self.notebook.save_interest(self.product)
+        other, _ = self.notebook.save_interest(replace(self.product, catalog_id="other-gin"))
+        note = Note("2026-11", self.product.korean_name, "원문", "배치 A")
+        first = self.notebook.save(note, interest_id=linked)
+        translated = self.notebook.save(replace(note, drink=self.product.name, edition="배치 B"), interest_id=linked)
+        legacy = self.notebook.save(note)
+        unrelated = self.notebook.save(note, interest_id=other)
+        self.assertEqual({i for i, _ in self.notebook.other_tastings(first, note.drink)}, {translated, legacy})
+        self.assertEqual(self.notebook.compare_flavors(first, translated), [])
+        self.assertEqual(self.notebook.compare_flavors(first, legacy), [])
+        with self.assertRaises(ValueError):
+            self.notebook.compare_flavors(first, unrelated)
+
     def test_source_page_does_not_define_product_identity(self):
         first = replace(self.product, catalog_id="")
         revised = replace(first, url="https://example.org/revised")

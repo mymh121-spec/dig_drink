@@ -1,15 +1,120 @@
+import re
 import sqlite3
 import tkinter as tk
 import webbrowser
 from tkinter import messagebox, ttk
 from urllib.parse import urlsplit
 
+from catalog import load_catalog
 from notebook import RecipeDraft
+from producer import TastingChoices, recipe_sketch, resolve_brief
 from recipe_tasting_ui import RecipeTastingsDialog
 
 
+class ProducerPanel(ttk.Frame):
+    def __init__(self, parent, notebook, open_recipes):
+        super().__init__(parent, padding=18)
+        self.notebook = notebook
+        self.reference = tk.StringVar(self)
+        self.change = tk.StringVar(self)
+        self.status = tk.StringVar(self)
+        self.choices = None
+        self.selected_tasting = None
+        self.search_notice = ""
+        ttk.Label(self, text="기준 술에서 내 레시피 만들기", font=("맑은 고딕", 16, "bold")).pack(anchor="w")
+        ttk.Label(self, text="기준 술 이름이나 구상 문장 · 내 시음을 쓰려면 ‘내 기록에서 술 이름처럼 …’").pack(anchor="w", pady=(14, 2))
+        self.picker = ttk.Combobox(self, textvariable=self.reference)
+        self.picker.pack(fill="x")
+        self.picker.bind("<Return>", self.propose)
+        ttk.Label(self, text="예: 시에라 네바다 페일 에일처럼 5L 배치로 감귤 향은 더하고 쓴맛은 줄이고 싶어").pack(anchor="w", pady=(3, 10))
+        ttk.Label(self, text="원하는 변화 (위에 술 이름만 적었다면 입력)").pack(anchor="w")
+        self.change_entry = ttk.Entry(self, textvariable=self.change)
+        self.change_entry.pack(fill="x", pady=(2, 10))
+        self.change_entry.bind("<Return>", self.propose)
+        actions = ttk.Frame(self)
+        actions.pack(fill="x")
+        ttk.Button(actions, text="시험 레시피 구상", command=self.propose).pack(side="left")
+        ttk.Button(actions, text="직접 작성", command=self.write_draft).pack(side="left", padx=(6, 0))
+        ttk.Button(actions, text="저장한 레시피와 시음 결과", command=open_recipes).pack(side="left", padx=6)
+        ttk.Label(self, textvariable=self.status, wraplength=620).pack(anchor="w", pady=8)
+        self.refresh_catalog()
+
+    def refresh_catalog(self):
+        try:
+            self.products = load_catalog()
+        except (OSError, ValueError) as error:
+            self.products = []
+            self.status.set(f"기준 술 자료를 읽지 못했습니다. {error}")
+        self.picker.configure(values=[p.korean_name for p in self.products])
+
+    def propose(self, event=None):
+        self.open_draft(manual=False)
+        return "break"
+
+    def write_draft(self):
+        self.open_draft(manual=True)
+
+    def open_draft(self, *, manual):
+        if not self.products:
+            self.refresh_catalog()
+        text, goal = self.reference.get().strip(), self.change.get().strip()
+        if self.choices and text in ("다음", "이전"):
+            self.choices.move(1 if text == "다음" else -1)
+            self.status.set(self.choices_message(self.choices))
+            self.picker.selection_range(0, "end")
+            return
+        number = re.fullmatch(r"(\d{1,10})\s*번(?:\s*기록)?", text)
+        if number and self.choices:
+            index = int(number[1]) - 1
+            if index not in self.choices.visible:
+                self.status.set(self.choices_message(self.choices))
+                self.picker.selection_range(0, "end")
+                return
+            chosen = self.choices.records[index]
+            self.selected_tasting = chosen
+            text = "내 기록에서 " + " ".join(filter(None, (chosen.note.drink, chosen.note.tasted_on, chosen.note.edition)))
+            self.selected_label = text
+            if goal == self.choice_field:
+                goal = self.choices.goal
+            self.reference.set(text)
+            self.change.set(goal)
+            manual = manual or self.choice_manual
+        self.choices = None
+        skipped = []
+        try:
+            if self.selected_tasting is not None and text == self.selected_label:
+                product = self.selected_tasting
+            else:
+                self.selected_tasting = None
+                self.search_notice = ""
+                try:
+                    product, goal = resolve_brief(self.products, text, goal, require_goal=not manual,
+                                                  notebook=self.notebook, skipped_files=skipped)
+                finally:
+                    if skipped:
+                        names = ", ".join(skipped[:3]) + (" 외" if len(skipped) > 3 else "")
+                        self.search_notice = f"읽지 못한 기록 파일 {len(skipped)}개 · {names}"
+            draft = RecipeDraft("", goal) if manual else recipe_sketch(product, goal)
+        except TastingChoices as choices:
+            self.choices, self.choice_field, self.choice_manual = choices, self.change.get().strip(), manual
+            self.status.set(self.choices_message(choices))
+            self.picker.focus_set()
+            self.picker.selection_range(0, "end")
+            return
+        except (ValueError, OSError, sqlite3.Error) as error:
+            self.status.set(self.choices_message(error))
+            return
+        self.status.set(self.search_notice)
+        editor = RecipeDialog(self.winfo_toplevel(), self.notebook, product=product, draft=draft)
+        if self.search_notice:
+            editor.status.set(self.search_notice)
+
+    def choices_message(self, error):
+        return "\n".join(filter(None, (self.search_notice, str(error))))
+
+
 class RecipeDialog(tk.Toplevel):
-    def __init__(self, root, notebook, *, product=None, recipes=()):
+    def __init__(self, root, notebook, *, product=None, recipes=(), draft=None):
         super().__init__(root)
         self.title("레시피 구상" if product else "내 레시피")
         self.transient(root)
@@ -22,7 +127,7 @@ class RecipeDialog(tk.Toplevel):
         frame = ttk.Frame(self, padding=14)
         frame.pack(fill="both", expand=True)
         if not product and not recipes:
-            ttk.Label(frame, text="저장한 레시피가 없습니다.\n‘해외 술 탐색’에서 제품을 골라 ‘레시피 구상’을 누르세요.").pack()
+            ttk.Label(frame, text="저장한 레시피가 없습니다. 생산자 모드에서 기준 술과 원하는 변화를 입력해 보세요.").pack()
             ttk.Button(frame, text="닫기", command=self.destroy).pack(anchor="e", pady=(8, 0))
             return
 
@@ -42,7 +147,7 @@ class RecipeDialog(tk.Toplevel):
         self.reload_button = ttk.Button(selectors, text="최신본 다시 읽기", command=self.reload)
         self.reload_button.grid(row=0, column=2, padx=(6, 0))
 
-        reference = ttk.LabelFrame(frame, text="참고한 공개 자료", padding=6)
+        reference = ttk.LabelFrame(frame, text="기준으로 삼은 자료", padding=6)
         reference.pack(fill="x", pady=(8, 0))
         self.source = self.text_area(reference, height=4)
         mine = ttk.LabelFrame(frame, text="내 레시피", padding=8)
@@ -60,10 +165,10 @@ class RecipeDialog(tk.Toplevel):
         plan_area.pack(fill="both", expand=True)
         self.plan = self.text_area(plan_area, height=6)
 
-        actions = ttk.Frame(frame)
-        actions.pack(fill="x", pady=(8, 0))
         self.status = tk.StringVar(self)
-        ttk.Label(actions, textvariable=self.status).pack(side="left")
+        ttk.Label(frame, textvariable=self.status, wraplength=470).pack(anchor="w", pady=(6, 0))
+        actions = ttk.Frame(frame)
+        actions.pack(fill="x", pady=(3, 0))
         ttk.Button(actions, text="닫기", command=self.close).pack(side="right")
         self.save_button = ttk.Button(actions, text="버전 저장", command=self.save)
         self.save_button.pack(side="right", padx=(0, 6))
@@ -76,11 +181,14 @@ class RecipeDialog(tk.Toplevel):
             self.version_box.set("작성 중")
             for control in (self.recipe_box, self.version_box, self.reload_button):
                 control.configure(state="disabled")
-            self.set_source(
-                product.korean_name, "공개 레시피" if product.recipe_url else "제품 설명",
-                product.recipe_summary if product.recipe_url else product.evidence,
-                product.recipe_url or product.url,
-            )
+            source = product.recipe_source
+            self.set_source(source.name, source.kind, source.summary, source.url)
+            if draft is not None:
+                self.title_var.set(draft.title)
+                self.goal_var.set(draft.goal)
+                self.plan.insert("1.0", draft.plan)
+                if draft.plan:
+                    self.status.set("시험안을 수정한 뒤 버전으로 저장할 수 있습니다.")
         elif not self.load_recipe(0):
             self.destroy()
             return
@@ -99,7 +207,7 @@ class RecipeDialog(tk.Toplevel):
     def set_source(self, name, kind, summary, url):
         self.source.configure(state="normal")
         self.source.delete("1.0", "end")
-        self.source.insert("1.0", f"{name} · {kind}\n{summary}\n{url}")
+        self.source.insert("1.0", "\n".join(filter(None, (f"{name} · {kind}", summary, url))))
         self.source.configure(state="disabled")
         try:
             parts = urlsplit(url)

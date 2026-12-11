@@ -4,13 +4,15 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from catalog import Product, catalog_key
+from catalog import Product, catalog_key, matching_releases
 
 
 @dataclass(frozen=True)
 class DrinkResult:
     products: tuple[Product, ...]
     message: str
+    needs_clarification: bool = False
+    release_query: str = ""
 
 
 def _compact(text: str) -> str:
@@ -47,6 +49,41 @@ def named_choices(products: Iterable[Product], text: str) -> tuple[int, ...]:
                  if any(_compact(label).startswith(name) for label in (product.korean_name, product.name)))
 
 
+def retailer_request(text: str) -> tuple[str, str] | None:
+    """Read an explicit search destination and the optional catalog product or ordinal."""
+    phrase = re.sub(r"\s+", "", catalog_key(text)).rstrip(".!?")
+    if phrase in ("판매처", "판매처보여줘", "국내판매처", "국내판매처보여줘", "어디서사", "어디서살수있어"):
+        return "", ""
+    search = re.fullmatch(r"(.*?)(키햐|데일리샷|네이버)(?:에서|로|에)?(.*?)"
+                          r"(?:(?:가격|판매가)(?:을|를)?)?(?:검색(?:해|하기)?|찾아|열어|보여)(?:줘요?|주세요)?", phrase)
+    if not search:
+        return None
+    before, store, after = search.groups()
+    if before and after:
+        return None
+    return store, before or after
+
+
+_PREFERENCE = re.compile(r"내\s*(?:취향\s*(?:에?\s*맞는|대로|으로)|가\s*좋아\s*(?:할(?:\s*만한)?|하는))")
+_SCOPE_END = re.compile(r"(?:중\s*에서|중\s*에|중|가운데)\s*$")
+
+
+def preference_query(text: str) -> str | None:
+    """Return the conditions around an explicit preference phrase, or None for ordinary requests."""
+    text = catalog_key(text).strip().rstrip(".!?…~").strip()
+    match = _PREFERENCE.search(text)
+    if not match:
+        return None
+    before = text[:match.start()]
+    if before and before[-1].isalnum() and not _SCOPE_END.search(before):
+        return None  # '국내 취향' does not refer to the user's own preferences.
+    before = _SCOPE_END.sub("", before).strip()
+    after = re.sub(r"(?:찾아|추천해|보여|골라)\s*(?:줘요?|주세요)?$", "", text[match.end():]).strip()
+    if re.fullmatch(r"(?:술|제품|거|걸|것)?\s*(?:을|를|로)?", after):
+        after = ""
+    return " ".join(part for part in (before, after) if part)
+
+
 # Only conversational scaffolding is discarded. An unrecognized condition must
 # survive parsing so that a partial match cannot be presented as a full match.
 _FILLER = tuple(sorted(set("""
@@ -78,7 +115,7 @@ _UNSUPPORTED = (
 _SWEET = ("달달한", "달콤한", "단술", "단맛", "달지", "드라이한", "안단", "안달")
 _SENSORY = re.compile(r"(?:(?:의|같은)?(?:향|맛|풍미)|(?:가|이)?(?:나는|나고|느껴지))")
 _INGREDIENT = re.compile(r"(?:을|를|이|가|은|는|으로|로)?(?:(?:원재료|원료|재료)(?:로|인|이고|이며)|"
-                         r"사용|넣|들어|만든|만들|빚|첨가|함유|쓰인|쓴|썼)")
+                         r"사용|넣|들어|만든|만들|빚|제조한|양조한|증류한|생산한|첨가|함유|쓰인|쓴|썼)")
 _COORDINATOR = re.compile(r"(?:과|와|하고|그리고|이랑|랑)(?:함께)?")
 
 
@@ -118,11 +155,17 @@ def recommend(products: Iterable[Product], text: str) -> DrinkResult:
     if exact:
         return DrinkResult(exact, f"제품명이 일치하는 카탈로그 항목 {len(exact)}개입니다.")
     if re.search(r"달지않|안달|안단|덜달|단맛이?없", request):
-        return DrinkResult((), "단맛의 강도나 단맛이 없는지는 현재 자료로 확인하기 어렵습니다. 다른 향미를 알려 주세요.")
+        return DrinkResult((), "단맛의 강도나 단맛이 없는지는 현재 자료로 확인하기 어렵습니다. 다른 향미를 알려 주세요.", True)
     for pattern, constraint in _UNSUPPORTED:
         if re.search(pattern, request):
             return DrinkResult((), f"현재 자료로 확인하기 어려운 조건입니다 ({constraint}). "
-                                   "원하는 나라, 주종 또는 향미를 알려 주세요.")
+                                   "원하는 나라, 주종 또는 향미를 알려 주세요.", True)
+    if re.search(r"단종|생산\s*종료|재출시|후속판|배치\s*#?\d|batch\s*#?\d|\d+/\d{4}", text, re.I):
+        query = re.sub(r"(?:을|를)?\s*(?:찾아|보여|알려)(?:\s*줘요?|\s*주세요)?[.!?\s]*$", "", text).strip()
+        query = re.sub(r"캐스크\s*(?:번호\s*)?(?=#?\d+/\d{4})", "", query)
+        query = re.sub(r"단종(?:된|됐던)(?:\s*(?:제품|출시판|술)(?=\s|$))?", "단종", query)
+        matches = tuple(p for p in products if matching_releases(p, query))
+        return DrinkResult(matches, f"출시 이력이 일치한 제품 {len(matches)}개입니다.", release_query=query)
     request = _compact(text.replace(",", "그리고"))
     # A catalog term can occur in different roles in different products.
     vocabulary: dict[str, dict[str, set[int]]] = {}
@@ -162,16 +205,16 @@ def recommend(products: Iterable[Product], text: str) -> DrinkResult:
             remainder = request[position:position + 18]
             if any(remainder.startswith(term) for term in _SWEET):
                 return DrinkResult((), "요청한 단맛이나 드라이함을 확인할 자료가 부족합니다. "
-                                       "다른 향미나 주종으로 찾아볼까요?")
+                                       "다른 향미나 주종으로 찾아볼까요?", True)
             return DrinkResult((), f"‘{remainder}’ 부분을 카탈로그 조건과 연결하지 못했습니다. "
-                                   "나라, 주종, 제품명이나 원하는 향미로 다시 알려 주세요.")
+                                   "나라, 주종, 제품명이나 원하는 향미로 다시 알려 주세요.", True)
 
         mentions.append((word, position, position + len(word)))
         position += len(word)
 
     explicit = _explicit_roles(request, mentions, vocabulary)
     if "원재료" not in explicit and re.search(r"원료|재료|첨가|넣은|들어간|들어있는", request):
-        return DrinkResult((), "원하는 원재료 이름을 알려 주세요. 생산자가 사용을 확인한 제품을 찾습니다.")
+        return DrinkResult((), "원하는 원재료 이름을 알려 주세요. 생산자가 사용을 확인한 제품을 찾습니다.", True)
     candidates = set(range(len(products)))
     conditions = []
     used = {"나라": set(), "주종": set()}
@@ -185,7 +228,7 @@ def recommend(products: Iterable[Product], text: str) -> DrinkResult:
         if role in used:
             used[role].add(word)
             if len(used[role]) > 1:
-                return DrinkResult((), f"{role} 조건이 둘 이상입니다. 먼저 찾을 {role} 하나를 알려 주세요.")
+                return DrinkResult((), f"{role} 조건이 둘 이상입니다. 먼저 찾을 {role} 하나를 알려 주세요.", True)
         candidates.intersection_update(roles[role])
         label = f"{role} ‘{labels[word]}’"
         if label not in conditions:
@@ -194,7 +237,7 @@ def recommend(products: Iterable[Product], text: str) -> DrinkResult:
     if not conditions:
         if request and any(word in request for word in ("전체", "전부", "모두", "목록")):
             return DrinkResult(products, f"현재 카탈로그에 제품 {len(products)}개가 있습니다.")
-        return DrinkResult((), "어떤 술을 찾으세요? ‘솔향 나는 미국 맥주’처럼 나라, 주종, 향미 중 하나를 알려 주세요.")
+        return DrinkResult((), "어떤 술을 찾으세요? ‘솔향 나는 미국 맥주’처럼 나라, 주종, 향미 중 하나를 알려 주세요.", True)
     result = tuple(product for idx, product in enumerate(products) if idx in candidates)
     reason = ", ".join(conditions)
     if not result:
