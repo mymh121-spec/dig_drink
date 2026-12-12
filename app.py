@@ -14,7 +14,7 @@ from catalog import BottlePrice, catalog_key, has_preference, load_catalog, matc
 from comparison_ui import show_comparison
 from demo import demo_notebook
 from discovery import DISCOVERY, budget_query, discover, history, in_budget, read_journal
-from drink_request import named_choices, preference_query, recommend, retailer_request, selection_index
+from drink_request import direct_request, named_choices, preference_query, recommend, retailer_request, selection_index
 from flavor_conditions_ui import render_tasting_evidence, show_flavor_conditions
 from note_search_ui import NoteSearchPager
 from public_review_ui import show_public_comparison
@@ -23,8 +23,8 @@ from notebook import PERCEPTION, PREFERENCE, Note, Notebook, Observation, label_
 from recipe_tasting_ui import InterestTastingsDialog
 from recipe_ui import ProducerPanel, RecipeDialog
 from release_ui import show_release_history
-from retailer_ui import open_retailer_link, show_retailers
-from retailers import retailer_links
+from retailer_ui import open_retailer_link, show_direct_routes, show_retailers
+from retailers import DIRECT_CATEGORIES, direct_routes, retailer_links
 
 
 def show_flavor_summary(root, rows, *, title="내 향미 경향"):
@@ -392,6 +392,8 @@ class CatalogDialog(tk.Toplevel):
         product_actions.pack(fill="x", pady=(0, 4))
         self.retailers_button = ttk.Button(product_actions, text="국내 판매처", command=self.open_retailers)
         self.retailers_button.pack(side="right")
+        ttk.Button(product_actions, text="해외직구", width=8, command=self.open_direct_routes).pack(
+            side="right", padx=(0, 6))
         self.releases_button = ttk.Button(product_actions, text="출시 이력", command=self.open_releases)
         self.releases_button.pack(side="right", padx=(0, 6))
         self.price_button = ttk.Button(product_actions, text="확인한 가격 기록", command=self.edit_price)
@@ -439,6 +441,14 @@ class CatalogDialog(tk.Toplevel):
         public_query = at_request(text)
         if public_query is not None and self.open_at:
             self.open_at(public_query)
+            return
+        try:
+            direct = direct_request(text)
+        except ValueError as error:
+            self.reply.set(str(error))
+            return
+        if direct:
+            self.answer_retailer_request("", direct.target, direct=direct)
             return
         compare_target = comparison_request(text)
         if compare_target is not None:
@@ -601,39 +611,70 @@ class CatalogDialog(tk.Toplevel):
         PriceComparisonDialog(self, rows, today, scope)
         self.reply.set(f"{scope} · 제품 규격별로 판매처 관측값을 비교하는 표를 열었습니다.")
 
-    def answer_retailer_request(self, store, target):
+    def display_retailer_candidates(self, target, candidates, message, releases=None):
+        self.matches = candidates
+        self.discovery_mode = False
+        self.discoveries = {}
+        self.preference_matches = []
+        self.release_matches = releases or {}
+        self.auto_select = True
+        self.display_candidates(target, message)
+
+    def answer_retailer_request(self, store, target, *, direct=None):
+        target = re.sub(r"\s+", "", target)
         subject = re.sub(r"[을를]$", "", target)
+        if direct and subject in ("술", "제품", "상품", "상품목록"):
+            if direct.kihya_only:
+                self.open_direct_routes(category="", request=direct)
+                return
+            candidates = [p for p in self.products if any(r.product_page for r in direct_routes(p))]
+            self.display_retailer_candidates("해외직구 상품", candidates, (
+                f"상품 페이지를 확인한 제품 {len(candidates)}개입니다. 재고와 한국 배송 여부는 판매처에서 확인하세요. "
+                "‘첫 번째 술 직구’처럼 입력하면 링크를 볼 수 있습니다."))
+            return
+        if direct and (not subject or subject in DIRECT_CATEGORIES):
+            self.open_direct_routes(category=subject, request=direct)
+            return
         current = ("", "이술", "그술", "이제품", "그제품", "이거", "그거", "이걸", "그걸")
         index = selection_index(subject)
         if index is not None:
             if not self.select_candidate(index):
                 return
         elif subject not in current:
+            releases = {}
             if subject == "전통주":
                 candidates = [p for p in self.products if p.traditional_liquor_source]
             else:
                 candidates = [p for p in self.products if any(
                     re.sub(r"\s+", "", catalog_key(n)) in (target, subject) for n in (p.korean_name, p.name, *p.aliases))]
+            if direct and not candidates:
+                query = re.sub(r"[을를]$", "", direct.target)
+                parsed = recommend(self.products, query)
+                if parsed.release_query:
+                    candidates = list(parsed.products)
+                    releases = {p.key: matching_releases(p, parsed.release_query) for p in candidates}
+                else:
+                    candidates = [self.products[i] for i in named_choices(self.products, subject + "보여줘")]
             if not candidates:
                 self.reply.set("검색할 카탈로그 제품을 찾지 못했습니다. 제품명이나 현재 후보의 번호를 알려 주세요.")
                 return
             current_index = next((i for i, product in enumerate(self.matches)
                                   if len(candidates) == 1 and product.key == candidates[0].key), None)
             if current_index is not None:
+                if releases:
+                    self.release_matches.update(releases)
                 self.select_candidate(current_index)
             else:
-                self.matches = candidates
-                self.discovery_mode = False
-                self.discoveries = {}
-                self.preference_matches = []
-                self.release_matches = {}
-                self.auto_select = True
-                self.display_candidates(target, "검색할 후보를 골라 주세요.")
+                self.display_retailer_candidates(target, candidates, "검색할 후보를 골라 주세요.", releases)
         selected = self.listing.curselection()
         if not selected:
-            self.reply.set("검색할 제품을 먼저 골라 주세요. ‘두 번째 술 데일리샷에서 찾아줘’처럼 입력할 수 있습니다.")
+            example = "두 번째 술 직구" if direct else "두 번째 술 데일리샷에서 찾아줘"
+            self.reply.set(f"검색할 제품을 먼저 골라 주세요. ‘{example}’처럼 입력할 수 있습니다.")
             return
         product = self.matches[selected[0]]
+        if direct:
+            self.open_direct_routes(request=direct)
+            return
         if not store:
             self.open_retailers()
             return
@@ -852,7 +893,7 @@ class CatalogDialog(tk.Toplevel):
             for quote in product.observed_prices:
                 self.detail.insert("end", quote.description(date.today()) + "\n" + quote.url + "\n")
             if not product.observed_prices:
-                self.detail.insert("end", "확인한 가격 없음 · 국내 판매처에서 확인\n")
+                self.detail.insert("end", "확인한 가격 없음 · 국내 판매처 또는 해외직구에서 확인\n")
             self.detail.insert("end", "\n")
             if self.discovery_mode and product.key in self.discoveries:
                 self.detail.mark_set("recommendation_reason", "end-1c")
@@ -984,6 +1025,21 @@ class CatalogDialog(tk.Toplevel):
 
         ttk.Button(frame, text="저장", command=save).grid(row=len(entries) + 1, column=1, sticky="e", pady=(6, 0))
         entries[0].focus_set()
+
+    def open_direct_routes(self, *, category="", request=None):
+        selected = self.listing.curselection()
+        product = self.matches[selected[0]] if selected and not category else None
+        releases = self.visible_releases(product) if product and product.releases else ()
+        routes = direct_routes(product, category=category)
+        if request and request.kihya_only:
+            routes = [route for route in routes if route.name == "키햐 해외직구"]
+        if self.conversational:
+            name = product.korean_name if product else category or "전체 주종"
+            self.reply.set(f"{name} · 한국 직배송 안내 {len(routes)}곳. 상품별 배송 가능 여부는 판매처에서 확인하세요.")
+        show_direct_routes(self, product, routes, category=category,
+                           release=releases[0].label if len(releases) == 1 else "",
+                           bounds=self.discovery_bounds if self.discovery_mode and not category else None,
+                           calculate=bool(request and request.calculate))
 
     def open_retailers(self):
         selected = self.listing.curselection()

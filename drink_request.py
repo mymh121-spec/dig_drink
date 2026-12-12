@@ -49,6 +49,40 @@ def named_choices(products: Iterable[Product], text: str) -> tuple[int, ...]:
                  if any(_compact(label).startswith(name) for label in (product.korean_name, product.name)))
 
 
+@dataclass(frozen=True)
+class DirectRequest:
+    target: str
+    kihya_only: bool
+    calculate: bool
+
+
+def direct_request(text: str) -> DirectRequest | None:
+    """Keep an explicit direct-import request out of domestic store searches."""
+    raw = " ".join(catalog_key(text).split()).rstrip(".!?")
+    phrase = raw.replace(" ", "")
+    if not re.search(r"직구|직배송|배대지|배송대행지", phrase):
+        return None
+    # Preserve whitespace in the actual subject for the existing batch/cask matcher.
+    raw = re.sub(r"(?:배대지|배송\s*대행지)\s*(?:없이|불필요한|필요\s*없는)", "", raw)
+    if re.search(r"배대지|배송\s*대행지", raw):
+        raise ValueError("현재는 한국 직배송만 지원합니다. ‘배대지 없이 위스키 직구’처럼 입력해 주세요.")
+    kihya = "키햐" in phrase
+    raw = re.sub(r"키햐\s*(?:에서|로)?", "", raw).strip()
+    calculate = bool(re.search(r"총액|총비용|계산|가격", phrase))
+    raw = re.sub(r"(?:검색해?|찾아|열어|보여|알려|계산해?)\s*(?:줘요?|주세요)?$", "", raw).strip()
+    raw = re.sub(r"(?:예상\s*)?(?:총액|총\s*비용|가격)(?:을|은|이)?$", "", raw).strip()
+    match = re.fullmatch(
+        r"(.*?)(?:한국으로|한국|국내로)?\s*(?:해외\s*)?(?:직구|직배송)"
+        r"(?:로|가(?!능)|는)?\s*(?:가능한가요|가능한|가능해요?)?\s*"
+        r"(?:판매처|사이트|목록|곳|처|관)?(?:를|을|만)?\s*(.*)", raw)
+    if not match or all(match.groups()):
+        raise ValueError("‘맥주 직구’ 또는 ‘두 번째 술 한국 직배송’처럼 제품이나 주종을 하나 적어 주세요.")
+    target = (match[1] or match[2]).strip()
+    if selection_index(target) is not None and len(re.findall(r"\d+", raw)) > 1:
+        raise ValueError("직구할 후보 번호를 하나만 적어 주세요.")
+    return DirectRequest(target, kihya, calculate)
+
+
 def retailer_request(text: str) -> tuple[str, str] | None:
     """Read an explicit search destination and the optional catalog product or ordinal."""
     phrase = re.sub(r"\s+", "", catalog_key(text)).rstrip(".!?")
