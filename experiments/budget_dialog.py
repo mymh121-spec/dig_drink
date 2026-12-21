@@ -152,7 +152,9 @@ def conversations(book, products):
         text = "그중에서 " + second
         d.submit_request(text)
         original = prices(d)
+        assert original == expected
         d.submit_request("예산 7만원")
+        assert prices(d) == {"A": 35000, "B": 50000, "C": 60000, "D": 49999}
         print(first, "→", second, "현재", original, "→ 예산 변경", prices(d), "· 교집합", expected)
         test = Trial(dialog(book, products, first))
         d = test.d
@@ -284,7 +286,7 @@ def cross_check(book, use_z3):
         d = dialog(book, [item], left)
         assert prices(d) == {"witness": x}
         d.submit_request("그중에서 " + right)
-        assert prices(d) == {"witness": y}
+        assert prices(d) == ({"witness": x} if upper is not None and lower > upper else {})
         assert not any(q.fits_budget((lower, upper), date.today()) for q in item.observed_prices)
         trial = Trial(dialog(book, [item], left))
         status = trial.follow("그중에서 " + right)
@@ -296,7 +298,7 @@ def cross_check(book, use_z3):
         reproduced += 1
     print(f"{len(CASES)**2}개 조건 순서 × 경계값 {len(boundaries)}개 일치")
     if use_z3:
-        print(f"Z3 {z3.get_version_string()} · 양의 정수 가격에서 교집합 불일치 0 · 두 규격 반례 {reproduced}건 재현")
+        print(f"Z3 {z3.get_version_string()} · 양의 정수 가격에서 교집합 불일치 0 · 두 규격 반례 {reproduced}건 방지")
         print(f"조건 자체가 충돌한 경우 {impossible}건 · 범위 안에 판매 규격이 없는 경우 {reproduced-impossible}건")
 
 

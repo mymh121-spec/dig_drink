@@ -131,6 +131,48 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual([r.passage for r in negative], ["복숭아는 싫었다."])
         self.assertIn("엇갈린 근거", result.evidence_text())
 
+    def test_linked_retastings_mean_one_vote_per_edition_with_context_and_live_correction(self):
+        source = replace(self.product, catalog_id="source", korean_name="가상 원본")
+        ids = []
+        for i, edition in enumerate(("Batch No. 1", "배치 1", "배치 2", "배치 1")):
+            note = Note(f"2026-03-0{i+1}", source.korean_name, "복숭아 향이 좋았다.", edition, f"시음 조건 {i}")
+            ident = self.book.save(note, product=source)
+            ids.append(ident)
+        self.assertEqual(len({self.book.tasting_interest_id(i) for i in ids}), 1)
+        dislike = Observation("복숭아", "느꼈음", "아쉬웠음")
+        feedback = self.book.save_observation(ids[2], dislike)
+        self.book.save_observation(ids[3], Observation("복숭아", "못 느꼈음", "아쉬웠음"))
+
+        def current():
+            return discover([self.product, source], history(Notebook(self.book.path)))
+
+        # Two positive tastings in batch 1 cannot overrule one negative in batch 2.
+        self.assertEqual(current(), [])
+        self.book.save_observation(ids[2], Observation("복숭아", "느꼈음", "좋았음"), feedback)
+        [result] = current()
+        self.assertEqual((result.release_count, result.ungrouped_count, len(result.reasons)), (2, 0, 3))
+        for label in ("시음 3회", "출시판 2개", "평균", "못 느꼈음", "선호 계산 제외", "시음 조건 3"):
+            self.assertIn(label, result.evidence_text())
+        self.book.save_observation(ids[1], dislike)
+        [changed] = current()
+        self.assertIn("엇갈린 근거", changed.evidence_text())
+        self.assertEqual(len(self.book.search()), 4)
+
+    def test_unconfirmed_releases_are_not_conflated_and_one_tasting_with_two_terms_casts_one_vote(self):
+        product = replace(self.product, flavor_tags=("복숭아", "감귤"))
+        first = Tasting(Note("2026-03", "가상 술", "복숭아와 감귤 향이 좋았다.", "미확인"), "앱", "id:prior")
+        second = replace(first, note=replace(first.note, body="감귤이 싫었다."))
+        self.assertFalse(discover([product], [first, second]))
+        [result] = discover([product], [first, second, replace(first)])
+        self.assertEqual((result.release_count, result.ungrouped_count), (0, 3))
+
+    def test_invalid_candidate_note_creates_no_interest_or_tasting(self):
+        for note in (Note("2026-06", "다른 술", "메모"), Note("2026-06", self.product.korean_name, "")):
+            with self.assertRaises(ValueError):
+                self.book.save(note, product=self.product)
+        self.assertEqual(self.book.interests(), [])
+        self.assertEqual(self.book.search(), [])
+
     def test_price_ranges_and_qualifiers_are_inclusive_to_the_won(self):
         for query, expected in (("5만원 이하로", (0, 50000)), ("50,000원 미만", (0, 49999)),
                                 ("3~5만원", (30000, 50000)), ("3만원부터 5만원까지", (30000, 50000)),

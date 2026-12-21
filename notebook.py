@@ -555,17 +555,27 @@ class Notebook:
 
     def save_interest(self, product: "Product", reason: str = "") -> tuple[int, bool]:
         with closing(sqlite3.connect(self.path)) as db, db:
-            inserted = db.execute(
-                "INSERT INTO interests "
-                "(product_key, name, korean_name, producer, country, category, source_url, reason, added_on) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(product_key) DO NOTHING",
-                (product.key, product.name, product.korean_name, product.producer, product.country,
-                 product.category, product.url, reason.strip(), date.today().isoformat()),
-            )
-            if inserted.rowcount:
-                return inserted.lastrowid, True
-            existing = db.execute("SELECT id FROM interests WHERE product_key=?", (product.key,)).fetchone()
-            return existing[0], False
+            return self._ensure_interest(db, product, reason)
+
+    @staticmethod
+    def _ensure_interest(db, product, reason=""):
+        inserted = db.execute(
+            "INSERT INTO interests "
+            "(product_key, name, korean_name, producer, country, category, source_url, reason, added_on) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(product_key) DO NOTHING",
+            (product.key, product.name, product.korean_name, product.producer, product.country,
+             product.category, product.url, reason.strip(), date.today().isoformat()),
+        )
+        if inserted.rowcount:
+            return inserted.lastrowid, True
+        existing = db.execute("SELECT id FROM interests WHERE product_key=?", (product.key,)).fetchone()
+        return existing[0], False
+
+    def tasting_interest_id(self, note_id):
+        with closing(sqlite3.connect(self.path)) as db:
+            _require_tasting_note(db, note_id)
+            row = db.execute("SELECT interest_id FROM interest_tastings WHERE note_id=?", (note_id,)).fetchone()
+            return row[0] if row else None
 
     def interests(self) -> list[Interest]:
         with closing(sqlite3.connect(self.path)) as db:
@@ -615,14 +625,20 @@ class Notebook:
                                  (interest_id, note_id))
             return deleted.rowcount == 1
 
-    def save(self, note: Note, note_id: int | None = None, *, interest_id: int | None = None) -> int:
+    def save(self, note: Note, note_id: int | None = None, *, interest_id: int | None = None,
+             product: "Product | None" = None) -> int:
         note.validate()
+        if product is not None and (note_id is not None or interest_id is not None or
+                                    note.drink != (product.korean_name or product.name)):
+            raise ValueError("선택한 제품의 새 시음만 연결할 수 있습니다. 다른 술은 ‘새 기록’으로 작성해 주세요.")
         if note_id is not None and interest_id is not None:
             raise ValueError("저장된 기록을 연결하려면 관심 목록에서 ‘기존 시음 연결’을 선택해 주세요.")
         values = (note.tasted_on, note.drink, note.body, note.edition, note.conditions)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("PRAGMA foreign_keys = ON")
             if note_id is None:
+                if product is not None:
+                    interest_id, _ = self._ensure_interest(db, product)
                 result = db.execute(
                     "INSERT INTO notes (tasted_on, drink, body, edition, conditions) "
                     "VALUES (?, ?, ?, ?, ?)",

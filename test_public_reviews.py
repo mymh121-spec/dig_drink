@@ -3,13 +3,37 @@ from dataclasses import replace
 from unittest.mock import Mock, patch
 
 from app import App
-from catalog import load_catalog, review_edition_relation
+from catalog import BottlePrice, load_catalog, review_edition_relation
 from demo import demo_notebook
+from discovery import Tasting, discover
 from notebook import Note, Observation
-from public_review_ui import comparison_sections
+from public_review_ui import comparison_sections, recommendation_sections
 
 
 class PublicReviewTests(unittest.TestCase):
+    def test_recommendation_card_compares_candidate_vintage_not_the_source_tasting(self):
+        wine = next(p for p in load_catalog() if p.category == "와인" and len(p.reviews) == 2)
+        price = BottlePrice(35000, 750, "가상 매장", "https://example.org", "2026-05-05", True,
+                            edition="빈티지 2022")
+        source = Tasting(Note("2026-06", "다른 술", "한 모금 마셨다. 질감은 부드러웠다.", "빈티지 2024", "식후"),
+                         "가상 노트", feedback=[("복숭아", "느꼈음", "좋았음"), ("질감", "느꼈음", "미평가")])
+        [hit] = discover([replace(wine, price=price)], [source])
+        left, center, right = ("\n".join(part) for part in recommendation_sections(hit))
+        for term in (source.note.body, "빈티지 2024", "식후", "좋았음"):
+            self.assertIn(term, left)
+        for term in (wine.evidence, wine.url, "선호와 일치 · 복숭아", "자료 미확인 · 질감"):
+            self.assertIn(term, center)
+        for term in ("후보와 표기 동일", "내 선호와 같은 표현 · 복숭아", "다른 출시판 시음평 1건", "Jeff Porter"):
+            self.assertIn(term, right)
+        self.assertNotIn("빈티지 2024", right)
+        self.assertNotIn(source.note.body, right)
+        self.assertIn("빈티지 2024", "\n".join(recommendation_sections(hit, include_other_editions=True)[2]))
+
+    def test_no_public_review_is_shown_as_a_gap(self):
+        gin = next(p for p in load_catalog() if p.catalog_id == "kyro-gin")
+        [hit] = discover([gin], [Tasting(Note("2026-01", "가상 맥주", "감귤이 좋았다."), "시연")])
+        self.assertIn("등록된 공개 시음평이 없습니다", "\n".join(recommendation_sections(hit)[2]))
+
     def test_matching_batch_is_compared_and_other_batch_can_be_opened_as_context(self):
         catalogue = {p.catalog_id: p for p in load_catalog()}
         product = catalogue["kilchoman-comraich"]

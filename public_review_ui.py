@@ -6,6 +6,7 @@ from collections import defaultdict
 from tkinter import ttk
 
 from catalog import review_edition_relation
+from discovery import flavor_key
 from notebook import FlavorResponse, label_key
 
 
@@ -58,17 +59,72 @@ def comparison_sections(note, observations, product, *, include_other_editions=F
     return personal, producer, public
 
 
+def recommendation_sections(suggestion, *, include_other_editions=False):
+    """Contrast the source tastings with a different, as-yet untasted candidate."""
+    product = suggestion.product
+    edition = product.price.edition if product.price else ""
+    terms = suggestion.matching_terms()
+    personal = [suggestion.evidence_text()]
+    producer = [product.korean_name, "선호와 일치 · " + ", ".join(terms),
+                f"{product.producer} · 제품 전체 설명", product.evidence,
+                "생산자 향미 · " + ", ".join(product.flavor_tags),
+                f"자료 확인 {product.checked_on}", product.url]
+    tags = {flavor_key(t) for t in product.flavor_tags}
+    other = dict.fromkeys(term for reason in suggestion.reasons for term, _, _ in reason.tasting.feedback
+                          if flavor_key(term) not in tags)
+    if other:
+        producer.append("내가 기록한 향미 중 생산자 자료 미확인 · " + ", ".join(other))
+    reviews = ["후보 가격에 표시된 출시판 · " + (edition or "미확인")]
+    hidden = 0
+    for review in product.reviews:
+        relation = review_edition_relation(product, edition, review.edition)
+        if relation == "표기 다름" and not include_other_editions:
+            hidden += 1
+            continue
+        scope = f"{review.edition or '출시판 미확인'} · 후보와 {relation}"
+        reviews.extend([scope, f"{review.reviewer} · {review.published_on}", review.summary,
+                        "시음평 표현 · " + (", ".join(review.descriptors) or "미확인")])
+        if relation != "표기 다름":
+            review_keys = {flavor_key(term) for term in review.descriptors}
+            shared = [term for term in terms if flavor_key(term) in review_keys]
+            missing = [term for term in terms if flavor_key(term) not in review_keys]
+            if shared:
+                reviews.append("내 선호와 같은 표현 · " + ", ".join(shared))
+            if missing:
+                reviews.append("이 시음평에서 미확인 · " + ", ".join(missing))
+        reviews.append(review.url)
+    if hidden:
+        reviews.append(f"다른 출시판 시음평 {hidden}건을 접어 두었습니다.")
+    if not product.reviews:
+        reviews.append("등록된 공개 시음평이 없습니다. 추천 근거는 생산자의 제품 설명입니다.")
+    return personal, producer, reviews
+
+
+def show_recommendation(parent, suggestion):
+    product = suggestion.product
+    edition = product.price.edition if product.price else ""
+    _show_columns(parent, f"{product.korean_name} · 추천 근거 비교",
+                  ("내 시음 원문과 평가", "추천 후보 · 생산자 설명", "추천 후보 · 공개 시음평"),
+                  product, edition, lambda others: recommendation_sections(suggestion, include_other_editions=others))
+
+
 def show_public_comparison(parent, note, observations, product):
+    _show_columns(parent, f"{note.drink} · 공개 시음평 비교",
+                  ("내 시음 기록 (저장본)", "생산자 설명", "공개 시음평과 저장한 출처"),
+                  product, note.edition,
+                  lambda others: comparison_sections(note, observations, product, include_other_editions=others))
+
+
+def _show_columns(parent, title, headings, product, edition, build_sections):
     window = tk.Toplevel(parent)
-    window.title(f"{note.drink} · 공개 시음평 비교")
+    window.title(title)
     window.geometry("1040x490")
     window.transient(parent)
     window.bind("<Escape>", lambda event: window.destroy())
     frame = ttk.Frame(window, padding=10)
     frame.pack(fill="both", expand=True)
     frame.rowconfigure(0, weight=1)
-    headings = ("내 시음 기록 (저장본)", "생산자 설명", "공개 시음평과 저장한 출처")
-    sections = comparison_sections(note, observations, product)
+    sections = build_sections(False)
     status = tk.StringVar(window)
 
     def open_source(url):
@@ -111,12 +167,12 @@ def show_public_comparison(parent, note, observations, product):
         if column == 2:
             public_view = view
     ttk.Label(frame, textvariable=status).grid(row=1, column=0, columnspan=2, sticky="w")
-    if product and any(review_edition_relation(product, note.edition, review.edition) == "표기 다름"
+    if product and any(review_edition_relation(product, edition, review.edition) == "표기 다름"
                        for review in product.reviews):
         include_others = tk.BooleanVar(window, False)
 
         def toggle():
-            public = comparison_sections(note, observations, product, include_other_editions=include_others.get())[2]
+            public = build_sections(include_others.get())[2]
             fill_column(public_view, 2, public)
         ttk.Checkbutton(frame, text="다른 출시판 시음평도 보기", variable=include_others,
                         command=toggle).grid(row=2, column=0, columnspan=2, sticky="w")

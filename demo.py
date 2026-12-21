@@ -25,6 +25,10 @@ def demo_notebook() -> Iterator[Notebook]:
 
     with TemporaryDirectory(prefix="dig_drink_demo_", dir=temp_root) as directory:
         book = Notebook(Path(directory) / "demo.sqlite3")
+        # Keep a budget conversation reproducible even after bundled retail observations age out.
+        for code, amount, ml in (("gorilla-busan-pale-ale", 5000, 355), ("kyro-gin", 46000, 500)):
+            book.save_bottle_price(catalog[code], BottlePrice(
+                amount, ml, "시연 가상 매장", f"https://retail.example.invalid/{code}", date.today().isoformat(), True))
         for shop, total, bottles in (("가", 4000, 1), ("나", 6000, 1), ("가", 10500, 3)):
             book.save_bottle_price(product, BottlePrice(total, 500, f"시연 가상 매장 {shop}",
                                    "https://retail.example.invalid/demo", date.today().isoformat(), True,

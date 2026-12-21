@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from catalog import Product, catalog_key, matching_releases
+from discovery import flavor_key
 
 
 @dataclass(frozen=True)
@@ -13,6 +14,7 @@ class DrinkResult:
     message: str
     needs_clarification: bool = False
     release_query: str = ""
+    excluded: tuple[str, ...] = ()
 
 
 def _compact(text: str) -> str:
@@ -153,6 +155,38 @@ _INGREDIENT = re.compile(r"(?:을|를|이|가|은|는|으로|로)?(?:(?:원재�
 _COORDINATOR = re.compile(r"(?:과|와|하고|그리고|이랑|랑)(?:함께)?")
 
 
+def exclusion_notice(terms):
+    return ("생산자 향미에 " + ", ".join(terms) + " 표기가 있는 제품을 제외했습니다. "
+            "미표기 제품에도 해당 향미가 있을 수 있습니다.")
+
+
+def _exclude_flavors(products, request):
+    """Only remove positive producer descriptors. No inference about absence or ingredients."""
+    tags = {_compact(t): t for p in products for t in p.flavor_tags if _compact(t)}
+    if not tags:
+        return None
+    term = "|".join(map(re.escape, sorted(tags, key=len, reverse=True)))
+    clause = re.compile(
+        rf"({term})(?:향|맛)?(?:이|가)?(?:있는|나는|느껴지는)?(?:술|제품|것|거|걸|건)?"
+        r"(?:은|는|을|를|도)?(?:빼고|빼줘요?|빼주세요|제외하고|제외해줘요?|제외해주세요|제외해?)"
+    )
+    excluded = []
+    while match := clause.match(request):
+        excluded.append(tags[match[1]])
+        request = request[match.end():]
+    if not excluded:
+        return None
+    base = DrinkResult(products, "")
+    if not re.fullmatch(r"(?:술|제품|걸)?(?:을|를|로)?(?:(?:추천해?|찾아|골라|보여)(?:줘요?|주세요)?)?", request):
+        base = recommend(products, request)
+        if base.needs_clarification or not base.products:
+            return base
+    keys = {flavor_key(t) for t in excluded}
+    remaining = tuple(p for p in base.products if keys.isdisjoint(map(flavor_key, p.flavor_tags)))
+    return DrinkResult(remaining, f"조건에 맞는 제품 {len(remaining)}개입니다. " + exclusion_notice(excluded),
+                       release_query=base.release_query, excluded=tuple(excluded))
+
+
 def _explicit_roles(request: str, mentions: list[tuple[str, int, int]],
                     vocabulary: dict[str, dict[str, set[int]]]) -> list[str]:
     """Apply each predicate to its own noun phrase, including coordinated nouns."""
@@ -188,6 +222,10 @@ def recommend(products: Iterable[Product], text: str) -> DrinkResult:
                   name_request in (_compact(p.name), _compact(p.korean_name)))
     if exact:
         return DrinkResult(exact, f"제품명이 일치하는 카탈로그 항목 {len(exact)}개입니다.")
+    if "빼" in request or "제외" in request:
+        result = _exclude_flavors(products, request)
+        if result is not None:
+            return result
     if re.search(r"달지않|안달|안단|덜달|단맛이?없", request):
         return DrinkResult((), "단맛의 강도나 단맛이 없는지는 현재 자료로 확인하기 어렵습니다. 다른 향미를 알려 주세요.", True)
     for pattern, constraint in _UNSUPPORTED:

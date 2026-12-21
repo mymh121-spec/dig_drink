@@ -368,12 +368,13 @@ _CASK = re.compile(r"(?:cask|캐스크)\s*(?:(?:no\.?|번호)\s*)?#?\s*"
 
 
 def _edition_part(product, label):
-    for name in (product.name, product.korean_name, *product.aliases):
+    # A historical product key can survive removal from the current catalog.
+    for name in ((product.name, product.korean_name, *product.aliases) if product else ()):
         prefix = label_key(name) + " "
         if label.startswith(prefix):
             label = label[len(prefix):]
             break
-    for release in product.releases:
+    for release in (product.releases if product else ()):
         release_name = label_key(release.label)
         batch_ids = [m for value in release.identifiers if (m := _BATCH.fullmatch(label_key(value)))]
         if len(batch_ids) != 1:
@@ -392,7 +393,7 @@ def _edition_part(product, label):
     year = re.fullmatch(r"(?:빈티지|vintage)\s*(\d{4})", label)
     if not year:
         year = re.fullmatch(r"(\d{4})\s*(?:빈티지|vintage)", label)
-    if not year and product.category == "와인":
+    if not year and product and product.category == "와인":
         year = re.fullmatch(r"(\d{4})(?:\s*년산|\s*년)?", label)
     return ("vintage", year[1]) if year else None
 

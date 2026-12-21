@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 from app import CatalogDialog
 from catalog import BottlePrice, Product, load_catalog
+from demo import demo_notebook
 from notebook import FlavorSummary, Note, Notebook
 
 
@@ -135,6 +136,118 @@ class DrinkConversationTests(unittest.TestCase):
             book.save(Note("2026-04-01", gin.name, "시음했다."))
             self.dialog.submit_request("마셔 본 적 없는 술 중에서 한 병에 6만원 이하로 좁혀줘")
             self.assertEqual(self.dialog.matches, [beer])
+
+    def test_exclusion_filters_producer_tags_and_keeps_scope_through_clarification(self):
+        with TemporaryDirectory() as directory:
+            d = self.dialog
+            d.notebook = Notebook(Path(directory) / "exclusion.sqlite3")
+            d.notebook.save(Note("2026-03", "가상 시음주", "감귤 향이 좋았다."))
+            quote = BottlePrice(35000, 500, "가상 매장", "https://example.org", date.today().isoformat(), True)
+            mixed = replace(d.products[0], flavor_tags=("감귤", "솔향"), price=quote)
+            plain = replace(self.beer, price=quote, ingredient_tags=("솔향",))
+            costly = replace(self.other_gin, price=replace(quote, krw=60000))
+            d.products = [mixed, plain, costly]
+            d.submit_request("내 기록 보고 아직 안 마신 술 5만원 이하로 추천해줘")
+            self.assertEqual(d.matches, [mixed, plain])
+            reason = d.discoveries[plain.key].evidence_text()
+            d.submit_request("그중에서 솔향이 있는 술은 빼고 추천해줘")
+            self.assertIn("미표기", d.reply.set.call_args.args[0])
+            self.assertEqual(d.matches, [plain])
+            for query in ("그중에서 모르는 향 제외", "그중에서 솔향이 없는 술", "그중에서 6만원 이상",
+                          "그중에서 9~3만원", "그중에서 더 저렴한 걸로", "그중에서 5만원대 초반"):
+                d.submit_request("1번")
+                if "더 저렴" in query:
+                    d.listing.selection_clear(0, "end")
+                d.submit_request(query)
+                self.assertIn("직전 후보", d.reply.set.call_args.args[0])
+                self.assertEqual(d.matches, [plain])
+                self.assertEqual(d.discovery_bounds, (0, 50000))
+                self.assertEqual(d.discoveries[plain.key].evidence_text(), reason)
+                self.assertFalse(d.listing.curselection())
+            d.submit_request("예산 7만원")
+            self.assertEqual(d.matches, [plain, costly])
+            d.submit_request("그중에서 미국 맥주")
+            self.assertEqual(d.matches, [plain])
+            d.submit_request("그중에서 솔향 나는 술")
+            self.assertEqual(d.matches, [])
+            self.assertEqual(d.discoveries, {})
+            d.submit_request("아직 안 마신 술 추천해줘")
+            self.assertEqual(d.matches, d.products)
+            self.assertEqual(d.excluded, ())
+            self.assertIsNone(d.discovery_bounds)
+
+    def test_demo_exclusion_and_follow_up_with_no_api(self):
+        with demo_notebook() as book, patch("freellmapi.http.client.HTTPConnection") as network:
+            d = self.dialog
+            d.notebook, d.products = book, load_catalog()
+            d.submit_request("내 기록 보고 아직 안 마신 술 추천해줘")
+            previous = {key: item.evidence_text() for key, item in d.discoveries.items()}
+            self.assertEqual(len(previous), 4)
+            d.submit_request("그중에서 솔향이 있는 술은 빼고 추천해줘")
+            self.assertEqual(previous, {k: item.evidence_text() for k, item in d.discoveries.items()})
+            d.submit_request("그중에서 감귤 향 나는 술 추천해줘")
+            self.assertEqual(len(d.matches), 3)
+            d.submit_request("예산 5만원")
+            self.assertEqual({p.catalog_id for p in d.matches}, {"kyro-gin", "gorilla-busan-pale-ale"})
+            d.submit_request("그중에서 4만원 이상")
+            self.assertEqual([p.catalog_id for p in d.matches], ["kyro-gin"])
+            self.assertEqual(d.discovery_bounds, (40000, 50000))
+            network.assert_not_called()
+
+    def test_one_offer_must_meet_all_bounds_and_budget_replacement_restores_only_matching_category(self):
+        with TemporaryDirectory() as directory:
+            d = self.dialog
+            d.notebook = Notebook(Path(directory) / "bounds.sqlite3")
+            d.notebook.save(Note("2026-03", "가상 시음주", "감귤 향이 좋았다."))
+            small = BottlePrice(35000, 375, "가상 A", "https://example.org", date.today().isoformat(), True)
+            large = replace(small, ml=700, krw=56000)
+            split = replace(self.beer, price=small, other_prices=(large,))
+            exact = replace(self.beer, name="Exact", price=replace(large, krw=50000))
+            costly = replace(self.beer, name="Costly", price=large)
+            d.products = [split, exact, costly, replace(self.other_gin, price=small)]
+            d.submit_request("아직 안 마신 맥주 5만원 이하 추천해줘")
+            d.submit_request("그중에서 4만원 이상")
+            self.assertEqual(d.discovery_bounds, (40000, 50000))
+            self.assertEqual(d.matches, [exact])
+            d.submit_request("가격은?")
+            self.assertIn("50,000원 / 700mL", d.reply.set.call_args.args[0])
+            d.submit_request("예산 7만원")
+            self.assertEqual(d.matches, [split, exact, costly])
+            d.submit_request("그중에서 4만원 초과 5만원 미만")
+            self.assertEqual(d.discovery_bounds, (40001, 49999))
+            self.assertFalse(d.matches)
+            d.submit_request("예산 해제")
+            self.assertEqual(d.matches, [split, exact, costly])
+            d.submit_request("2번")
+            d.submit_request("더 저렴한 걸로")
+            self.assertEqual(d.matches, [split])
+
+    def test_refresh_reuses_budget_removes_tasted_product_and_never_transfers_selection(self):
+        with TemporaryDirectory() as directory:
+            d = self.dialog
+            d.notebook = Notebook(Path(directory) / "refresh.sqlite3")
+            d.notebook.save(Note("2026-03", "가상 시음주", "감귤 향이 좋았다."))
+            price = BottlePrice(35000, 500, "가상 매장", "https://example.org", date.today().isoformat(), True)
+            d.products = [replace(p, price=price) for p in (self.beer, self.other_gin, self.gin)]
+            d.submit_request("아직 안 마신 술 5만원 이하 추천해줘")
+            d.submit_request("1번")
+            d.start_tasting, d.withdraw = Mock(return_value=True), Mock()
+            d.submit_request("마셔보니 솔향이 좋았다. 직구 가격은 비쌌다.")
+            d.start_tasting.assert_called_once_with(d.products[0], "솔향이 좋았다. 직구 가격은 비쌌다.")
+            self.assertEqual(d.notebook.interests(), [])
+            d.notebook.save(Note("2026-04", self.beer.korean_name, "솔향이 좋았다."), product=d.products[0])
+            d.submit_request("다시 추천해줘")
+            self.assertEqual(d.matches, d.products[1:])
+            self.assertFalse(d.listing.curselection())
+            self.assertEqual(d.discovery_bounds, (0, 50000))
+            d.submit_request("2번")
+            with patch("app.show_recommendation") as show:
+                d.submit_request("왜 이 술이야?")
+                show.assert_called_once_with(d, d.discoveries[self.gin.key])
+            d.notebook.save(Note("2026-05", "다른 시음", "솔향이 좋았다."))
+            d.refresh_discovery()
+            self.assertEqual(d.listing.curselection(), (0,))
+            self.assertEqual(d.matches[0].key, self.gin.key)
 
     def test_range_reply_reports_a_qualifying_offer_after_compound_won_followup(self):
         with TemporaryDirectory() as directory:

@@ -13,11 +13,12 @@ from at_catalog import AtCatalogDialog, at_request
 from catalog import BottlePrice, catalog_key, has_preference, load_catalog, match_preferences, matching_releases, search_products
 from comparison_ui import show_comparison
 from demo import demo_notebook
-from discovery import DISCOVERY, budget_query, discover, history, in_budget, read_journal
-from drink_request import direct_request, named_choices, preference_query, recommend, retailer_request, selection_index
+from discovery import DISCOVERY, budget_label, combined_budget, discover, history, in_budget, read_journal
+from drink_request import (direct_request, exclusion_notice, named_choices, preference_query, recommend,
+                           retailer_request, selection_index)
 from flavor_conditions_ui import render_tasting_evidence, show_flavor_conditions
 from note_search_ui import NoteSearchPager
-from public_review_ui import show_public_comparison
+from public_review_ui import show_public_comparison, show_recommendation
 from price_comparison import PriceComparisonDialog, compare_prices, comparison_request, comparison_shops
 from notebook import PERCEPTION, PREFERENCE, Note, Notebook, Observation, label_key, local_database
 from recipe_tasting_ui import InterestTastingsDialog
@@ -25,6 +26,7 @@ from recipe_ui import ProducerPanel, RecipeDialog
 from release_ui import show_release_history
 from retailer_ui import open_retailer_link, show_direct_routes, show_retailers
 from retailers import DIRECT_CATEGORIES, direct_routes, retailer_links
+from search_assistant_ui import SearchAssistant
 
 
 def show_flavor_summary(root, rows, *, title="내 향미 경향"):
@@ -304,16 +306,18 @@ class FeedbackDialog(tk.Toplevel):
 
 
 class CatalogDialog(tk.Toplevel):
-    def __init__(self, root, products, favorites, notebook, *, initial_request=None, design_product=None, open_at=None):
+    def __init__(self, root, products, favorites, notebook, *, initial_request=None, design_product=None,
+                 open_at=None, start_tasting=None, assistant=None):
         super().__init__(root)
         self.title("국내외 술 탐색")
         self.transient(root)
-        self.geometry("850x510")
+        self.geometry("970x610")
         self.minsize(640, 400)
         self.bind("<Escape>", lambda event: self.destroy())
         self.products = products
         self.design_product = design_product
         self.open_at = open_at
+        self.start_tasting = start_tasting
         self.notebook = notebook
         self.conversational = initial_request is not None
         self.release_matches = {}
@@ -321,6 +325,7 @@ class CatalogDialog(tk.Toplevel):
         self.discovery_mode = False
         self.discovery_pool = products
         self.discovery_bounds = None
+        self.excluded = ()
         self.preference_mode = tk.BooleanVar(self, False)
         self.summaries = []
         frame = ttk.Frame(self, padding=14)
@@ -369,7 +374,17 @@ class CatalogDialog(tk.Toplevel):
             self.request_entry = ttk.Entry(frame, textvariable=self.request_text)
             self.request_entry.pack(fill="x", pady=(4, 0))
             self.request_entry.bind("<Return>", self.send_request)
-            ttk.Label(frame, textvariable=self.reply, wraplength=600).pack(anchor="w", pady=(6, 0))
+            ttk.Label(frame, textvariable=self.reply, wraplength=760).pack(anchor="w", pady=(6, 0))
+            followups = ttk.Frame(frame)
+            followups.pack(fill="x", pady=(6, 0))
+            self.card_button = ttk.Button(followups, text="추천 근거 비교", command=self.open_card)
+            self.card_button.pack(side="left")
+            self.taste_button = ttk.Button(followups, text="이 술 시음 기록", command=self.record_candidate)
+            self.taste_button.pack(side="left", padx=6)
+            if assistant:
+                ttk.Button(followups, text="FreeLLMAPI로 조건 정리",
+                           command=lambda: assistant.open(self, self.request_text, self.request_entry)).pack(side="right")
+            ttk.Label(followups, text="제품을 고른 뒤 ‘왜 이 술이야?’ 또는 ‘마셔보니 …’").pack(side="left")
 
         actions = ttk.Frame(frame)
         actions.pack(side="bottom", fill="x", pady=(8, 0))
@@ -433,10 +448,56 @@ class CatalogDialog(tk.Toplevel):
         self.render()
         return True
 
+    def open_card(self):
+        selected = self.listing.curselection()
+        suggestion = self.discoveries.get(self.matches[selected[0]].key) if selected else None
+        if suggestion is None:
+            self.reply.set("미시음 추천 목록에서 비교할 제품을 먼저 골라 주세요.")
+            return
+        show_recommendation(self, suggestion)
+
+    def record_candidate(self, body=""):
+        selected = self.listing.curselection()
+        if not selected or not self.start_tasting:
+            self.reply.set("시음을 기록할 제품을 먼저 골라 주세요.")
+            return
+        if self.start_tasting(self.matches[selected[0]], body):
+            self.withdraw()
+
+    def refresh_discovery(self):
+        """Re-rank from the pre-price scope. Never silently transfer a selection by row number."""
+        if not self.discovery_mode:
+            return
+        selected = self.listing.curselection()
+        key = self.matches[selected[0]].key if selected else None
+        before = set(self.discoveries)
+        self.auto_select = False
+        message = self.find_new_drinks("", self.discovery_pool, self.discovery_bounds, continuing=True)
+        after = set(self.discoveries)
+        if before != after:
+            message = f"새 후보 {len(after - before)}개 · 빠진 후보 {len(before - after)}개. " + message
+        self.display_candidates("시음 기록으로 추천 갱신", message)
+        for index, product in enumerate(self.matches):
+            if product.key == key:
+                self.select_candidate(index)
+                break
+
     def submit_request(self, text):
         text = text.strip()
         self.request_text.set("")
         if not text:
+            return
+        command = re.sub(r"[\s.!?]+", "", text)
+        # Handle tasting prose before looking for shopping or other actions in the note.
+        tasting = re.fullmatch(r"(?:(?:이|그)\s*술(?:을)?\s*)?(?:다시\s*)?마셔\s*보니[,\s]*(.*)", text, re.S)
+        if tasting or command in ("시음기록", "이술시음기록", "재시음기록", "이술재시음기록"):
+            self.record_candidate(tasting[1] if tasting else "")
+            return
+        if command in ("추천근거비교", "추천근거비교해줘", "공개시음평과비교해줘", "왜이술이야"):
+            self.open_card()
+            return
+        if command in ("다시추천해줘", "추천갱신", "추천새로고침") and self.discovery_mode:
+            self.refresh_discovery()
             return
         public_query = at_request(text)
         if public_query is not None and self.open_at:
@@ -458,7 +519,6 @@ class CatalogDialog(tk.Toplevel):
         if search is not None:
             self.answer_retailer_request(*search)
             return
-        command = re.sub(r"[\s.!?]+", "", text)
         if self.answer_ingredient_question(command):
             return
         if re.fullmatch(r"(?:(?:이|그)(?:술|제품|건|거)(?:은|는|의)?)?(?:얼마(?:야|예요|인가요)?|가격(?:대)?(?:은|는|이|가)?(?:얼마(?:야|예요)?|어떻게돼|알려줘|보여줘)?)", command):
@@ -535,6 +595,9 @@ class CatalogDialog(tk.Toplevel):
         self.auto_select = True
         if named:
             self.matches = [self.matches[i] for i in named]
+            if self.discovery_mode:
+                self.discovery_pool = self.matches
+                self.discoveries = {p.key: self.discoveries[p.key] for p in self.matches}
             if self.preference_matches:
                 self.preference_matches = [self.preference_matches[i] for i in named]
             message = "이 이름으로 시작하는 제품이 여럿입니다. 번호로 골라 주세요."
@@ -557,7 +620,8 @@ class CatalogDialog(tk.Toplevel):
         if len(self.matches) == 1 and self.auto_select:
             self.listing.selection_set(0)
         self.reply.set(f"“{text}”\n{message}")
-        self.status.set(f"후보 {len(self.matches)}개")
+        budget = f" · {budget_label(self.discovery_bounds)}" if self.discovery_mode and self.discovery_bounds else ""
+        self.status.set(f"후보 {len(self.matches)}개{budget}")
         self.render()
 
     def compare_offer_prices(self, target):
@@ -691,12 +755,15 @@ class CatalogDialog(tk.Toplevel):
         budget_first = re.match(r"^(?:예산(?:은|이)?\s*)?\d[\d,.]*\s*(?:만|천|원|~|～)", query)
         conditions = preference_query(query)
         price_request = re.search(r"예산|\d\s*(?:만|천|원)", query)
-        if (DISCOVERY.search(query) or (self.discovery_mode and (prefix or price_request))
-                or (budget_first and not prefix) or (conditions is not None and price_request)):
-            prior_bounds = self.discovery_bounds if self.discovery_mode and prefix else None
-            if budget_first and self.discovery_mode and not prefix and not DISCOVERY.search(query):
-                pool = self.discovery_pool
-            return self.find_new_drinks(query, pool, prior_bounds)
+        if self.discovery_mode and (prefix or (not DISCOVERY.search(query) and
+                (price_request or re.search(r"빼|제외|더\s*저렴", query)))):
+            # A new budget may bring back products hidden only by price.
+            replace_budget = not prefix and bool(budget_first or re.fullmatch(r"예산\s*해제", query))
+            return self.find_new_drinks(query, self.discovery_pool,
+                                        None if replace_budget else self.discovery_bounds,
+                                        within=not replace_budget, continuing=True)
+        if DISCOVERY.search(query) or (budget_first and not prefix) or (conditions is not None and price_request):
+            return self.find_new_drinks(query, pool, within=bool(prefix))
         self.discovery_mode = False
         self.discoveries = {}
         candidates = pool
@@ -724,6 +791,8 @@ class CatalogDialog(tk.Toplevel):
                 self.release_matches = next_releases
             if prefix and len(candidates) != len(result.products):
                 message = f"직전 후보에서 조건과 일치한 제품 {len(candidates)}개입니다."
+                if result.excluded:
+                    message += " " + exclusion_notice(result.excluded)
         elif not prefix:
             self.release_matches = {}
 
@@ -748,19 +817,22 @@ class CatalogDialog(tk.Toplevel):
         self.matches = candidates
         return message or "이 범위에서 취향과 대조할 후보가 없습니다."
 
-    def find_new_drinks(self, query, pool, prior_bounds=None):
-        self.discovery_mode = True
-        self.discoveries = {}
-        self.preference_matches = []
-        self.release_matches = {}
-        self.matches = []
-        self.discovery_pool = pool
-        self.discovery_bounds = prior_bounds
+    def find_new_drinks(self, query, pool, prior_bounds=None, *, within=False, continuing=False):
+        # Prepare a complete result before replacing anything visible in the conversation.
+        catalog = getattr(self, "products", pool)
+        exclusions = self.excluded if continuing else ()
+        releases = dict(self.release_matches) if continuing else {}
+        visible = {p.key for p in self.matches} if within else None
         try:
-            query, bounds = budget_query(DISCOVERY.sub(" ", query))
-            if bounds is None:
-                bounds = prior_bounds
-            self.discovery_bounds = bounds
+            if within and re.fullmatch(r"더\s*저렴한\s*(?:걸로|술|제품)(?:\s*추천해줘)?", query):
+                selected = self.listing.curselection()
+                quote = self.matches[selected[0]].price if selected else None
+                if not quote or not quote.fits_budget(prior_bounds, date.today()):
+                    raise ValueError("비교할 한 병 가격이 확인된 후보를 먼저 골라 주세요.")
+                query = f"{quote.krw}원 미만"
+            if continuing and not within and re.fullmatch(r"예산\s*해제", query):
+                query = ""
+            query, bounds = combined_budget(DISCOVERY.sub(" ", query), prior_bounds)
             conditions = preference_query(query)
             if conditions is not None:
                 query = conditions
@@ -769,30 +841,48 @@ class CatalogDialog(tk.Toplevel):
             query = re.sub(r"^내가\s*", "", query)
             query = re.sub(r"^(?:술|제품)\s*중(?:에서|에)?\s*", "", query)
             if query and not re.fullmatch(r"(?:술|제품|거|걸|것)\s*(?:을|를|로)?", query):
-                parsed = recommend(pool, query)
-                if not parsed.products:
-                    return parsed.message
-                pool = parsed.products
-            pool = self.notebook.catalog_with_prices(pool, bounds)
-            self.discovery_pool = pool
+                parsed = recommend(catalog, query)
+                if parsed.needs_clarification:
+                    raise ValueError(parsed.message)
+                eligible = {p.key for p in parsed.products}
+                pool = [p for p in pool if p.key in eligible]
+                exclusions = tuple(dict.fromkeys((*exclusions, *parsed.excluded)))
+                if parsed.release_query:
+                    releases = {p.key: tuple(r for r in matching_releases(p, parsed.release_query)
+                                             if r in releases.get(p.key, p.releases)) for p in pool}
+                    pool = [p for p in pool if releases[p.key]]
+            priced = self.notebook.catalog_with_prices(pool, bounds)
             records = history(self.notebook)
-            if not records:
-                return "저장한 시음이 없습니다. 시음 기록을 작성하거나 첫 화면에서 추천용 기록 파일을 연결해 주세요."
-            ranked = discover(pool, records)
+            ranked = discover(priced, records, catalog=catalog)
+            if visible is not None:
+                ranked = [s for s in ranked if s.product.key in visible]
             today = date.today()
-            for suggestion in ranked:
-                if in_budget(suggestion.product, bounds, today):
-                    self.discoveries[suggestion.product.key] = suggestion
-                    self.matches.append(suggestion.product)
+            found = {s.product.key: s for s in ranked if in_budget(s.product, bounds, today)}
         except (OSError, ValueError, sqlite3.Error) as error:
-            return f"추천 조건이나 기록을 확인해 주세요. {error}"
+            self.auto_select = False
+            message = f"추천 조건이나 기록을 확인해 주세요. {error}"
+            if continuing or within:
+                return message + " 직전 후보와 조건을 유지했습니다."
+            self.matches, self.preference_matches, self.discoveries, self.release_matches = [], [], {}, {}
+            self.discovery_mode = False
+            return message
+
+        self.discovery_mode = True
+        self.discovery_pool, self.discovery_bounds = pool, bounds
+        self.excluded, self.release_matches = exclusions, releases
+        self.preference_matches = []
+        self.discoveries = found
+        self.matches = [s.product for s in found.values()]
+        notice = " " + exclusion_notice(exclusions) if exclusions else ""
+        if not records:
+            return "저장한 시음이 없습니다. 시음 기록을 작성하거나 첫 화면에서 추천용 기록 파일을 연결해 주세요."
         if not ranked:
-            return "이 범위에는 긍정적으로 평가한 표현과 연결되는 미시음 후보가 없습니다."
+            return "이 범위에는 긍정적으로 평가한 표현과 연결되는 미시음 후보가 없습니다." + notice
         if bounds:
             unknown = sum(not (s.product.price and s.product.price.comparable(today)) for s in ranked)
-            return (f"미시음 후보 {len(ranked)}개 중 확인한 한 병 가격이 예산에 맞는 제품 {len(self.matches)}개. "
-                    f"가격 미확인·품절·30일 경과 {unknown}개.")
-        return f"시음 기록에 없는 제품 중 긍정적인 표현과 연결된 후보 {len(self.matches)}개입니다."
+            return (f"미시음 후보 {len(ranked)}개 중 한 병 가격이 {budget_label(bounds)}인 제품 {len(found)}개. "
+                    f"가격 미확인·품절·30일 경과 {unknown}개." + notice)
+        return f"시음 기록에 없는 제품 중 긍정적인 표현과 연결된 후보 {len(found)}개입니다." + notice
 
     def answer_ingredient_question(self, command):
         noun = r"(?:원재료|원료|재료)"
@@ -876,6 +966,9 @@ class CatalogDialog(tk.Toplevel):
 
     def render(self, event=None):
         selected = self.listing.curselection()
+        if self.conversational:
+            self.card_button.configure(state="normal" if selected and self.discovery_mode else "disabled")
+            self.taste_button.configure(state="normal" if selected and self.start_tasting else "disabled")
         self.source.configure(state="normal" if selected else "disabled")
         self.interest_button.configure(state="normal" if selected else "disabled")
         self.recipe_button.configure(state="normal" if selected else "disabled")
@@ -898,8 +991,12 @@ class CatalogDialog(tk.Toplevel):
             if self.discovery_mode and product.key in self.discoveries:
                 self.detail.mark_set("recommendation_reason", "end-1c")
                 self.detail.mark_gravity("recommendation_reason", "left")
+                suggestion = self.discoveries[product.key]
+                self.detail.insert("end", "내 선호와 일치 · " + ", ".join(suggestion.matching_terms()) + "\n", "heading")
+                self.detail.insert("end", f"{product.producer} · {product.evidence}\n"
+                                   f"공개 시음평 {len(product.reviews)}건 · ‘추천 근거 비교’에서 원문과 나란히 보기\n\n")
                 self.detail.insert("end", "이 제품을 고른 내 시음 기록\n", "heading")
-                self.detail.insert("end", self.discoveries[product.key].evidence_text() + "\n\n")
+                self.detail.insert("end", suggestion.evidence_text() + "\n\n")
             if product.releases:
                 found = self.visible_releases(product)
                 if (self.conversational and product.key in self.release_matches) or len(found) < len(product.releases):
@@ -1009,7 +1106,7 @@ class CatalogDialog(tk.Toplevel):
                 return
             window.destroy()
             if self.discovery_mode:
-                message = self.find_new_drinks("", self.discovery_pool, self.discovery_bounds)
+                message = self.find_new_drinks("", self.discovery_pool, self.discovery_bounds, continuing=True)
                 self.display_candidates("가격 갱신 후 예산 재확인", message)
                 for index, candidate in enumerate(self.matches):
                     if candidate.key == product.key:
@@ -1186,6 +1283,7 @@ class App:
         self.request_text = tk.StringVar(root)
         self.request_window = None
         self.at_window = None
+        self.assistant = SearchAssistant()
 
         root.title("dig_drink · 시연 모드" if demo else "dig_drink · 시음 기록")
         root.geometry("1020x680")
@@ -1223,6 +1321,9 @@ class App:
         ttk.Label(bar, text="어떤 술을 찾으세요?    예: 아직 안 마신 술 5만원 이하로 추천해줘").pack(side="left")
         if not demo:
             ttk.Button(bar, text="추천용 기록 파일", command=self.choose_journals).pack(side="right")
+        ttk.Button(bar, text="FreeLLMAPI로 조건 정리",
+                   command=lambda: self.assistant.open(root, self.request_text, self.request_entry)).pack(
+                       side="right", padx=(0, 6))
         self.request_entry = ttk.Entry(request, textvariable=self.request_text)
         self.request_entry.pack(fill="x", pady=(3, 0))
         self.request_entry.bind("<Return>", self.ask_for_drink)
@@ -1259,6 +1360,8 @@ class App:
         self.count = self.pager.range
         self.open_button = ttk.Button(library, text="선택한 기록 열기", command=self.open_selected)
         self.open_button.grid(row=4, column=0, sticky="e", pady=(4, 0))
+        self.retaste_button = ttk.Button(library, text="열린 술 재시음", command=self.retaste)
+        self.retaste_button.grid(row=4, column=0, sticky="w", pady=(4, 0))
 
         ttk.Label(editor, textvariable=self.editor_title, font=("맑은 고딕", 14, "bold")).grid(
             row=0, column=0, sticky="w", pady=(0, 6)
@@ -1318,6 +1421,8 @@ class App:
     def load_note(self, note_id: int | None, note: Note):
         self.open_id, self.open_note = note_id, note
         self.pending_interest_id = None
+        self.pending_product = None
+        self.retaste_button.configure(state="disabled" if note_id is None else "normal")
         self.compare_button.configure(state="disabled" if note_id is None else "normal")
         self.feedback_button.configure(state="disabled" if note_id is None else "normal")
         self.review_button.configure(state="disabled" if note_id is None else "normal")
@@ -1340,6 +1445,40 @@ class App:
             self.load_note(None, Note(date.today().isoformat(), "", ""))
             self.status.set("")
 
+    def start_product_tasting(self, product, body=""):
+        if not self.can_leave():
+            return False
+        self.modes.select(0)
+        self.load_note(None, Note(date.today().isoformat(), product.korean_name or product.name, ""))
+        self.pending_product = product
+        self.body.insert("1.0", body)
+        self.body.focus_set()
+        self.status.set("실제 마신 판과 조건을 적어 주세요. 저장하면 관심 제품에 연결하고 추천을 갱신합니다.")
+        return True
+
+    def retaste(self):
+        if self.open_id is None or not self.can_leave():
+            return
+        try:
+            interest_id = self.notebook.tasting_interest_id(self.open_id)
+        except (ValueError, sqlite3.Error) as error:
+            self.status.set(f"이전 시음의 제품 연결을 확인하지 못했습니다. {error}")
+            return
+        self.load_note(None, Note(date.today().isoformat(), self.open_note.drink, ""))
+        self.pending_interest_id = interest_id
+        self.editor_title.set("재시음 기록")
+        self.status.set("새 기록으로 저장합니다. 이번에 마신 출시판과 조건을 적어 주세요.")
+        self.body.focus_set()
+
+    def refresh_recommendations(self):
+        window = self.request_window
+        if window is not None and window.winfo_exists():
+            window.refresh_discovery()
+
+    def feedback_saved(self):
+        self.refresh()
+        self.refresh_recommendations()
+
     def open_selected(self, event=None):
         if event is not None and event.type == tk.EventType.ButtonPress:
             item = self.tree.identify_row(event.y)
@@ -1353,10 +1492,15 @@ class App:
     def save(self):
         note = self.form_note()
         created = self.open_id is None
+        product = self.pending_product
         try:
-            if self.pending_interest_id is None:
+            if product is not None:
+                note_id = self.notebook.save(note, product=product)
+            elif self.pending_interest_id is None:
                 note_id = self.notebook.save(note, self.open_id)
             else:
+                if note.drink != self.open_note.drink:
+                    raise ValueError("연결한 술의 이름이 바뀌었습니다. 다른 술은 ‘새 기록’으로 작성해 주세요.")
                 note_id = self.notebook.save(note, interest_id=self.pending_interest_id)
         except (ValueError, sqlite3.Error) as error:
             messagebox.showerror("저장 실패", str(error), parent=self.root)
@@ -1364,6 +1508,9 @@ class App:
         self.load_note(note_id, note)
         self.status.set("시음 기록을 저장했습니다.")
         self.refresh(reset=created)
+        self.refresh_recommendations()
+        if product is not None and self.request_window is not None and self.request_window.winfo_exists():
+            self.request_window.deiconify()
 
     def compare(self):
         if self.open_id is None:
@@ -1404,7 +1551,7 @@ class App:
         if compare_public:
             show_public_comparison(self.root, self.open_note, [item for _, item in records], reference_product)
         else:
-            FeedbackDialog(self.root, self.notebook, self.open_id, self.open_note, records, on_save=self.refresh,
+            FeedbackDialog(self.root, self.notebook, self.open_id, self.open_note, records, on_save=self.feedback_saved,
                            reference_product=reference_product)
 
     def flavor_summary(self):
@@ -1460,6 +1607,7 @@ class App:
                 messagebox.showerror("연결 목록을 저장하지 못했습니다", str(error), parent=window)
                 return
             self.status.set(f"추천용 파일 {len(journals)}개를 연결했습니다.")
+            self.refresh_recommendations()
             window.destroy()
 
         actions = ttk.Frame(frame)
@@ -1484,6 +1632,7 @@ class App:
             self.request_text.set("")
             return "break"
         if self.request_window is not None and self.request_window.winfo_exists():
+            self.request_window.deiconify()
             self.request_window.submit_request(text)
         else:
             try:
@@ -1492,10 +1641,12 @@ class App:
                 self.status.set(f"제품 자료를 열지 못했습니다. {error}")
                 return "break"
             self.request_window = CatalogDialog(self.root, products, (), self.notebook, initial_request=text,
-                                                design_product=self.design_from_product, open_at=self.show_at_data)
+                                                design_product=self.design_from_product, open_at=self.show_at_data,
+                                                start_tasting=self.start_product_tasting, assistant=self.assistant)
         self.request_text.set("")
-        self.request_window.lift()
-        self.request_window.request_entry.focus_set()
+        if self.request_window.state() != "withdrawn":
+            self.request_window.lift()
+            self.request_window.request_entry.focus_set()
         return "break"
 
     def show_at_data(self, query):
@@ -1583,6 +1734,7 @@ class App:
             return
         self.status.set(f"가져온 기록 {added}건 · 이미 가져온 기록 {skipped}건")
         self.refresh()
+        self.refresh_recommendations()
 
     def close(self):
         dialog = self.root.grab_current()

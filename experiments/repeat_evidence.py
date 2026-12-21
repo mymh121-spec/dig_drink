@@ -68,11 +68,16 @@ def replay_omissions(records, sources):
 
 def counted_omissions(records, sources):
     counts = defaultdict(Counter)
+    sizes = Counter()
     total = Counter()
     keys = dict.fromkeys(release_key(r, sources) for r in records)
     for key, term, value in evidence(records, sources):
-        total[term] += value
         counts[key][term] += value
+        sizes[key, term] += 1
+    for key, terms in counts.items():
+        for term in terms:
+            terms[term] = Fraction(terms[term], sizes[key, term])
+            total[term] += terms[term]
     return {key: ranking(total - counts[key]) for key in keys if key is not None}
 
 
@@ -98,10 +103,14 @@ def compare(label, samples, pandas):
     scores = release_scores(rows, pandas)
     reranked = replay_omissions(notes, sources)
     assert counted_omissions(notes, sources) == reranked
-    print(label, "시음별", app_ranking(notes), "판별 평균의 합", dict(scores))
+    raw = Counter()
+    for _, term, value in rows:
+        raw[term] += value
+    assert app_ranking(notes) == ranking(scores)
+    print(label, "시음별", ranking(raw), "앱 순위", app_ranking(notes), "판별 평균의 합", dict(scores))
     persisted = {p.flavor_tags[0]: sum(p.flavor_tags[0] in v for v in reranked.values()) for p in TARGETS}
     print("한 판 제외 후 후보로 남은 횟수", persisted, "/", len(reranked))
-    return app_ranking(notes), ranking(scores)
+    return ranking(raw), app_ranking(notes)
 
 
 def check_evaluation_dates():
