@@ -29,7 +29,9 @@ _MATERIAL = _terms(("맥아|몰트|malt", "페일 맥아|pale malt", "캐러멜 
                     "누룩", "효모|yeast", "홉|hops", "캐스케이드 홉|cascade hops", "시트라 홉|citra hops",
                     "블랙커런트|카시스|blackcurrant|cassis", "자작나무 잎|birch leaves", "솔잎", "송순",
                     "화자오|쓰촨 페퍼|sichuan peppercorn", "슬로 열매", "런던 드라이 진", "주니퍼|두송자",
-                    "물|정제수|water", "사탕무", "대추", "찹쌀", "멥쌀", "레몬", "생강"))
+                    "물|정제수|water", "사탕무", "대추", "찹쌀", "멥쌀", "레몬", "생강|ginger",
+                    "후추|흑후추|검은 후추|black pepper|pepper", "고추|청양고추|칠리|chilli|chili",
+                    "계피|시나몬|cinnamon", "정향|clove", "산초", "향신료|spices"))
 _WOOD = _terms(("올로로소 셰리|올로로소 쉐리|올로로소|oloroso sherry|oloroso",
                 "PX 셰리|px 셰리|px 쉐리|px|페드로 히메네스|pedro ximenez|px sherry",
                 "셰리|쉐리|sherry", "버번|버본|bourbon|ex-bourbon", "포트|포트 와인|port|port wine",
@@ -89,7 +91,8 @@ _CASK = re.compile(r"(?<!\w)(" + _pattern(_WOOD) + r")\s*(?:캐스크|캐스트|
 _FINISH = re.compile(r"(?:에서|로|으로|에)?\s*(?:\d+\s*(?:개월|년)(?:간)?\s*)?(?:피니시|피니쉬|마무리|후숙|finish)")
 _PROCESS = re.compile(r"(?<!\w)(" + _pattern(_METHOD) + r")(?=한|하|했|을|를|으로|이|에|\W|$)")
 _INGREDIENT = re.compile(r"(?<!\w)(?:원재료명?|원료|재료|ingredients?)(?:\s*[:=]\s*|(?:는|은)?\s+)(.+)")
-_MAT = re.compile(r"(?<!\w)(" + _pattern(_MATERIAL) + r")(?=과|와|을|를|로|으로|\W|$)")
+_MAT = re.compile(r"(?<!\w)(" + _pattern(_MATERIAL) + r")(?=과|와|을|를|로|으로|\W|$)"
+                  r"(?!\s*(?:향|냄새|맛|느낌|무첨가|미사용|제외|없))")
 _MADE_FROM = re.compile(r"(?<!\w)(?:" + _pattern(_MATERIAL) + r")"
                         r"(?:(?:과|와|,|·)\s*(?:" + _pattern(_MATERIAL) + r"))*"
                         r"(?:으로|로|을|를)\s*(?:만들|만든|만들었|빚|사용|넣|증류|발효)")
@@ -105,9 +108,12 @@ _AGE = re.compile(r"(?<![\d.~\-])(?:(최소|at least)\s*)?(\d{1,3})\s*(년|개�
                   r"(?:간)?\s*(이상)?\s*(숙성|old|aged)?(?![a-z])")
 _UNCERTAIN = re.compile(r"아마|추정|같다|같은|같음|일듯|인\s*듯|불확실|미확인|[?？]|maybe|probably")
 _SKIP = re.compile(r"싶|했으면|좋겠|예정|목표|추천해|아니|아님|사용하지|않았|하지\s*않|비교하면|친구는")
-_SPEC = re.compile(r"^(?:주종|원산지|생산국|제조국|알코올|알콜|도수|용량|숙성|제조법|공정|원재료명?|원료|재료|"
+_SPEC = re.compile(r"^(?:주종|원산지|생산국|제조국|알코올(?=\s*(?:도수|[:=\d]))|알콜(?=\s*(?:도수|[:=\d]))|도수|용량|숙성|제조법|공정|원재료명?|원료|재료|"
                    r"ingredients?|country|category|abv|alc|캐스크|cask|빈티지|vintage)\s*(?:[:=]|\s)")
-_TASTING_MARKER = re.compile(r"(?:^|[,|/]\s*)(?:향|맛|여운|질감|nose|palate|finish)(?:\s*:|[은는]\s)")
+_TASTING_MARKER = re.compile(
+    r"(?:^|[,|/]\s*)(?:(?:향|맛|여운|질감|nose|palate|finish)(?:\s*:|[은는]\s)"
+    r"|(?=(?:입안|목이|혀가|맵|매운맛|매워|매웠|화끈|알싸|따끔|얼얼|알(?:코올|콜)\s*(?:자극|감)"
+    r"|(?:후추|향신료|계피|생강|고추|정향|화자오|산초)\s*(?:향|냄새|맛))))")
 _SPLIT = re.compile(r"[\n;。!]+|\.(?!\d)")
 
 

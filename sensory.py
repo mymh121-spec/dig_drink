@@ -14,7 +14,8 @@ _ALIASES = {
     "구운 빵": ("구운빵", "토스트"),
     "솔향": ("솔잎", "소나무", "솔향기", "pine"),
     "주니퍼": ("juniper",), "회향": ("펜넬", "fennel"), "생강": ("ginger",),
-    "레몬 껍질": ("레몬껍질", "lemon peel"), "후추": ("pepper",),
+    "레몬 껍질": ("레몬껍질", "lemon peel"), "후추": ("흑후추", "검은 후추", "pepper", "black pepper"),
+    "고추": ("청양고추", "칠리", "chili", "chilli"), "산초": (), "화자오": ("쓰촨 페퍼",),
     "꽃향": ("꽃", "플로럴", "floral"), "오렌지": ("orange",),
     "사과": ("apple",), "파인애플": ("pineapple",), "배": ("pear",),
     "복숭아": ("peach",), "바나나": ("banana",), "체리": ("cherry",),
@@ -30,7 +31,19 @@ _ALIASES = {
     "단맛": ("달콤", "달달", "달콤함", "달달함", "단 맛", "단내", "sweetness"),
     "산미": ("신맛", "새콤", "acidity"), "짠맛": ("염미",), "감칠맛": ("감칠 맛",),
     "떫은맛": ("떫은 맛", "떫음", "떫다", "떫은", "수렴감"),
-    "타닌": ("탄닌", "tannin"), "탄산감": ("탄산",), "알코올 자극": ("알콜감", "알코올감", "알콜 자극"),
+    "타닌": ("탄닌", "tannin"), "탄산감": ("탄산",),
+    "알코올 자극": ("알콜감", "알코올감", "알콜 자극", "알코올자극", "알콜자극", "알코올의 자극",
+                "알코올성 자극", "알콜성 자극", "alcohol burn"),
+    "향신료 자극": ("향신료의 자극", "향신료자극", "spice burn"),
+    "향신료": ("스파이시", "스파이시한", "spicy", "spice"),
+    "매운 향": ("매운향", "매운 냄새", "매콤한 향", "매콤한향"),
+    "알코올 향": ("알코올향", "알콜 향", "알콜향", "알코올 냄새", "알콜 냄새"),
+    "매운맛": ("매운 맛", "매움", "맵다", "맵네", "맵네요", "맵고", "맵게", "맵지만", "맵더라",
+            "맵지", "맵지는", "맵진", "맵기도", "매워", "매워요", "매워서", "매웠다", "매웠음",
+            "매웠어요", "매웠고", "매웠는데", "매운데", "맵습니다", "매운 편", "매운 느낌", "매콤", "매콤한", "매콤함"),
+    "화끈거림": ("화끈", "화끈함", "화끈한", "화끈하다", "화끈했다", "열감", "작열감"),
+    "따끔거림": ("따끔", "따끔함", "따끔한", "따갑다", "따가웠다", "따가움", "따끔따끔"),
+    "얼얼함": ("얼얼", "얼얼한", "얼얼하다", "얼얼했다", "얼얼해요"),
     "바디": ("바디감", "텍스처", "텍스쳐", "텍스춰", "질감", "무게감", "body"),
     "여운": ("피니시", "피니쉬", "뒷맛", "끝맛", "finish"),
     "농향형": ("농향형의 향", "농향", "strong aroma"),
@@ -69,6 +82,16 @@ _ALIASES = {
     "드라이함": ("드라이", "드라이한", "드라이하다", "dry"),
     "셰리": ("쉐리", "sherry"), "버번": ("버본", "bourbon"),
 }
+_SPICES = ("향신료", "후추", "흑후추", "고추", "청양고추", "생강", "계피", "화자오", "산초", "정향")
+_ALIASES["향신료 자극"] += tuple(spice + suffix for spice in _SPICES for suffix in (" 자극", "의 자극"))
+for _stem in ("화끈", "따끔"):
+    _ALIASES[_stem + "거림"] += tuple(_stem + suffix for suffix in (
+        "거린다", "거려", "거려요", "거렸다", "거렸음", "거렸어요", "거렸고", "거리고", "거리는",
+        "거리지", "거리는지", "거려서", "거렸는데", "거린", "거리다", "거립니다"))
+for _stem, _label in (("알싸", "알싸함"), ("매콤", "매운맛"), ("얼얼", "얼얼함"),
+                      ("화끈", "화끈거림"), ("따끔", "따끔거림")):
+    _ALIASES[_label] += tuple(
+        _stem + suffix for suffix in ("해", "해요", "했음", "했어요", "하지", "하진", "하다", "했다", "하고"))
 for _term in ("유자 자몽 레몬 청포도 포도 청사과 자두 살구 망고 베리 딸기 레드커런트 카시스 "
               "건포도 건자두 대추야자 무화과 과실 과일 꿀 커피 계피 향신료 허브 나무 "
               "이끼 흙 고무 비닐 가죽 담배 견과류 맥아 몰트 홉 셰리 버번").split():
@@ -79,7 +102,7 @@ TERMS = frozenset(_ALIASES)
 _TERM = re.compile(
     r"(?<!\w)(" + "|".join(map(re.escape, sorted(_WORDS, key=len, reverse=True))) + r")"
     r"(?P<stage>\s*(?:향기?|맛|냄새))?"
-    r"(?=(?:에서|처럼|으로|하고|이랑|랑|까지|이나|나|함|한|하다|해서|해도|했다|했다가|한데)?"
+    r"(?=(?:에서|처럼|으로|하고|이랑|랑|까지|이나|나|함|한|하다|해서|해도|했다|했다가|한데|인(?=\s+듯)|인지|이다|일지도)?"
     r"(?:은|는|을|를|이|가|과|와|만|의|에|도|로)?(?!\w))")
 _MULTIPLIER = re.compile(r"(?:^|\s)(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|몇|\d+)\s+$")
 _PHASE = {"향": "향", "노즈": "향", "코": "향", "nose": "향", "n": "향",
@@ -102,8 +125,19 @@ _STRENGTH = re.compile(r"강도" + _FIVE)
 _LIKING = re.compile(r"선호도?" + _FIVE)
 _PREFIX = re.compile(r"(?:강한|약한|은은한|희미한|묵직한|가벼운|무거운|진한|긴|짧은|옅은|뚜렷한)\s*$")
 _TASTES = {"쓴맛", "단맛", "산미", "짠맛", "감칠맛"}
-_TEXTURES = {"타닌", "떫은맛", "바디", "탄산감", "알코올 자극", "기름짐", "부드러움",
-             "크리미함", "점성", "화한 느낌", "알싸함", "드라이함"}
+IRRITANTS = {"매운맛", "화끈거림", "따끔거림", "얼얼함", "화한 느낌", "알싸함", "알코올 자극", "향신료 자극"}
+_TEXTURES = IRRITANTS | {"타닌", "떫은맛", "바디", "탄산감", "기름짐", "부드러움", "크리미함", "점성", "드라이함"}
+_ORIGIN = r"(알코올|알콜|" + "|".join(_SPICES) + r")"
+_ATTRIBUTION = re.compile(
+    r"(?<!\w)" + _ORIGIN + r"\s*(?:때문에|때문인지|탓인지|로 인한|에서 오는|특유의|의)\s*"
+    r"(?:(?:목|혀|입안)[이가은는]?\s*)?(?=매운\s*맛|맵|매워|매웠|알싸|얼얼|따끔|화끈|열감)")
+_EXPLANATION = re.compile(
+    r"(?<!\w)(매운\s*맛|화끈거림|따끔거림|얼얼함|알싸함|열감)[은는이가]?\s+" + _ORIGIN
+    + r"\s*(?:때문|탓)(?:이다|이었다|임|입니다|이야)\s*$")
+_NO_IRRITATION = re.compile(
+    r"(?<!\w)안\s*(?:맵|매워|매웠|화끈|따끔|알싸|얼얼)|"
+    r"(?:맵|화끈거리|따끔거리|따갑|알싸하|얼얼하|매콤하|화끈하|따끔하)(?:지|진|지는|지도)\s*않|"
+    r"(?:자극|매운\s*맛|열감|화끈거림|따끔거림|알싸함|얼얼함)(?:이|은|도)?\s*(?:전혀\s*)?없")
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,6 +168,10 @@ class Sensation:
 
 
 def _stage(term, suffix, hint):
+    if term in {"매운 향", "알코올 향"}:
+        return "향"
+    if term in {"알싸함", "화한 느낌"} and suffix and suffix.strip() in ("향", "향기", "냄새"):
+        return "향"
     if term in _TEXTURES:
         return "질감"
     if term == "여운":
@@ -155,6 +193,12 @@ def _level(text, levels):
 
 
 def _read(term, stage, text):
+    if term in IRRITANTS:
+        if _MAYBE.search(text) or re.search(
+                r"인지|일까|듯하다|같아요|같음|(?:자극|매운\s*맛)(?:이|은)?\s*(?:아니|아닌|아님)", text):
+            return Sensation(term, stage, "잘 모르겠음")
+        if _NO_IRRITATION.search(text):
+            return Sensation(term, stage, "못 느꼈음")
     if re.search(r"모르겠|기억이?\s*안|불분명|확실하지", text):
         return Sensation(term, stage, "잘 모르겠음")
     if _ABSENT.search(text):
@@ -234,8 +278,24 @@ def _descriptions(text, hint):
         first, start = i + 1, end
 
 
+def _cause_label(origin):
+    # Explicit attribution describes the taster's impression, never an ingredient.
+    return "알코올 자극" if origin in ("알코올", "알콜") else "향신료 자극"
+
+
+def _attributed_text(line):
+    # Keep the two labels adjacent so that negation covers both. Uncertainty
+    # about an origin does not negate the separately reported heat.
+    def expand(match):
+        return _cause_label(match[1]) + (" 때문인지 " if "인지" in match[0] else " ")
+
+    line = _ATTRIBUTION.sub(expand, line)
+    return _EXPLANATION.sub(lambda m: m[1] + " " + _cause_label(m[2]), line)
+
+
 def _mentions(body):
     for line in body.splitlines():
+        line = _attributed_text(line)
         phase = None
         for section in _HEADER.sub(lambda m: "|" + (m[1] or m[2]) + ":", label_key(line)).split("|"):
             header = _HEADER.match(section)

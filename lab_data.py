@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile
 
 from notebook import PERCEPTION, PREFERENCE
 from product_data import FIELDS, REVIEW, ProductFact
-from sensory import TERMS, Sensation
+from sensory import IRRITANTS, TERMS, Sensation
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,13 +64,22 @@ def _numbered(samples):
         yield number, batch, sample
 
 
+def _sensory_item(row):
+    item = _observation(row)
+    # JSON v1 has no quality column. Do not carry a disputed irritation into
+    # the cause analysis as an unqualified detection. CSV retains both fields.
+    if row.term in IRRITANTS and row.quality in ("상충", "확인 필요") and row.perceived == "느꼈음":
+        item["perceived"] = "응답 혼재" if row.quality == "상충" else "잘 모르겠음"
+    return item
+
+
 def lab_payload(samples, *, demo=False, draft=False):
     rows = []
     for number, batch, sample in _numbered(samples):
         if not sample.observations:
             raise ValueError("추출한 항목이 없는 시음은 제외해 주세요.")
         rows.append({"sample": number, "batch_group": batch, "category": sample.category,
-                     "observations": [_observation(o) for o in sample.observations]})
+                     "observations": [_sensory_item(o) for o in sample.observations]})
     if not rows:
         raise ValueError("내보낼 시음을 선택해 주세요.")
     return {"schema": "dig_drink.sensory.v1", "demo": bool(demo), "draft": bool(draft), "samples": rows}
