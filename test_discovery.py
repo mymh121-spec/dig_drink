@@ -6,8 +6,8 @@ from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from catalog import BottlePrice, Product
-from discovery import Tasting, budget_query, discover, history, in_budget, read_journal
+from catalog import BottlePrice, Product, UnitBudget
+from discovery import Tasting, budget_query, combined_budget, discover, history, in_budget, read_journal
 from notebook import Note, Notebook, Observation
 
 
@@ -190,6 +190,30 @@ class DiscoveryTests(unittest.TestCase):
         for price in (None, replace(self.quote, available=False), replace(self.quote, krw=50001)):
             self.assertFalse(in_budget(replace(self.product, price=price), (0, 50000), self.today))
             self.assertTrue(in_budget(replace(self.product, price=price), None, self.today))
+
+    def test_unit_budget_uses_exact_price_and_one_current_single_bottle_offer(self):
+        small = replace(self.quote, krw=4500, ml=250)
+        large = replace(self.quote, krw=5000, ml=355)
+        pack = replace(large, bottles=3, krw=6000)
+        unavailable = replace(large, shop="품절", krw=3000, available=False)
+        old = replace(large, shop="과거", krw=3300, checked_on=(self.today - timedelta(days=31)).isoformat())
+        for quote in (small, large, pack, unavailable, old):
+            self.book.save_bottle_price(self.product, quote)
+        [bottle] = self.book.catalog_with_prices([self.product], (0, 5000))
+        self.assertEqual(bottle.price, small)
+        for query, expected in (("100mL당 2천원 이하", large), ("100mL당 1408원 이하", None),
+                                ("100mL당 1408원 초과 1409원 미만", large), ("100mL당 1500원 이상", small),
+                                ("100mL당 1800원 초과", None), ("100mL당 1800원 이상 1800원 이하", small)):
+            with self.subTest(query=query):
+                _, bounds = combined_budget(query)
+                self.assertIsInstance(bounds, UnitBudget)
+                [product] = self.book.catalog_with_prices([self.product], bounds)
+                self.assertEqual(in_budget(product, bounds, self.today), expected is not None)
+                if expected:
+                    self.assertEqual(product.price, expected)
+        for query in ("100mL당 1500원 이상 1500원 미만", "100mL당 1500원 초과 1500원 이하"):
+            with self.assertRaises(ValueError):
+                combined_budget(query)
 
     def test_compound_won_in_ranges_caps_and_price_bands(self):
         for request, expected in (("3만 5천원 이하", (0, 35000)), ("예산 3만5천 원", (0, 35000)),

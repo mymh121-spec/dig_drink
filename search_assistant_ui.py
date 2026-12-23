@@ -3,9 +3,9 @@
 import queue
 import threading
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, ttk
 
-from freellmapi import SearchError, Settings, suggest_query
+from freellmapi import SearchError, Settings, private_input, suggest_query
 
 
 def _request(results, phrase, settings):
@@ -25,6 +25,10 @@ class SearchAssistant:
         self.settings = Settings()
 
     def open(self, parent, target, entry):
+        if private_input(target.get()):
+            messagebox.showinfo("개인 기록 보호", "시음 기록과 파일 경로는 이 PC에서만 사용합니다. "
+                                "기록을 마친 뒤 검색할 조건만 입력해 주세요.", parent=parent)
+            return
         window = tk.Toplevel(parent)
         window.title("FreeLLMAPI · 검색 문장 정리")
         window.transient(parent)

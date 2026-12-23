@@ -192,7 +192,7 @@ def replay(book, products):
     for phrase in ("약해서", "강해서"):
         book.save(replace(again, body=f"피트 향이 {phrase} 좋았다."), second)
         match = candidates(book, products)[target.key]
-        assert [(r.term, r.positive) for r in match.reasons] == [("피트", True)] * 2
+        assert [(f.term, f.liked, f.disliked) for f in match.flavors] == [("피트", 2, 0)]
     for phrase in ("강해서", "너무 약해서"):
         book.save(replace(again, body=f"피트 향이 {phrase} 아쉬웠다."), second)
         assert target.key not in candidates(book, products)
@@ -272,7 +272,7 @@ def check_plans(book, ident, products):
                     saved = book.create_recipe(ref, draft)
                     reopened, = Notebook(book.path).recipe_versions(saved.recipe_id)
                     assert reopened == saved and reopened.draft.goal == request
-                    assert "식사 후" in saved.source_summary and "너무 약해서" in saved.source_summary
+                    assert "식사 후" not in saved.source_summary and "너무 약해서" not in saved.source_summary
     print(f"plan directions: app={hits}/{total}, preview={total}/{total}; 8 for clarification")
 
 

@@ -11,6 +11,41 @@ from public_review_ui import comparison_sections, recommendation_sections
 
 
 class PublicReviewTests(unittest.TestCase):
+    def test_displayed_preference_uses_each_flavors_votes_not_the_whole_rank(self):
+        products = {p.catalog_id: p for p in load_catalog()}
+        wine = products["saracco-moscato-dasti"]
+        source = products["sierra-nevada-pale-ale"]
+        feedback = [("복숭아", "좋았음"), ("복숭아", "아쉬웠음"), ("복숭아", "아쉬웠음"),
+                    ("오렌지", "좋았음"), ("오렌지", "좋았음")]
+        rows = [Tasting(Note("2026-03", source.name, "가상 시음", f"배치 {i}"), "시연", source.key,
+                        [(term, "느꼈음", vote)]) for i, (term, vote) in enumerate(feedback, 1)]
+        [hit] = discover([wine], rows, catalog=products.values())
+        self.assertEqual(hit.matching_terms(), ("오렌지",))
+        left, center, right = ("\n".join(part) for part in recommendation_sections(hit))
+        self.assertIn("복숭아 · 좋았음 1회 · 아쉬웠음 2회", left)
+        self.assertIn("오렌지 · 좋았음 2회", left)
+        self.assertIn("선호와 일치 · 오렌지", center)
+        self.assertNotIn("내 선호와 같은 표현 · 복숭아", right)
+        self.assertIn("복숭아", right)  # Keep the words attributed to the reviewer.
+
+    def test_deduplicated_flavors_and_retastings_must_agree_before_labeling(self):
+        wine = next(p for p in load_catalog() if p.catalog_id == "saracco-moscato-dasti")
+        rows = [Tasting(Note("2026-03", "가상", text, batch), "시연", "id:prior")
+                for batch, text in (("배치 1", "복숭아가 좋았다. 복숭아가 좋았다."),
+                                    ("Batch 1", "복숭아가 좋았다."), ("배치 2", "복숭아가 싫었다."),
+                                    ("배치 3", "오렌지가 좋았다."), ("배치 4", "단맛은 좋았고 단맛은 싫었다."))]
+        [hit] = discover([wine], rows)
+        self.assertEqual(hit.matching_terms(), ("오렌지",))
+        self.assertIn("복숭아 · 좋았음 2회 · 아쉬웠음 1회", hit.evidence_text())
+        self.assertIn("단맛 · 한 시음에서 엇갈림 1회", hit.evidence_text())
+
+    def test_bottle_ratings_can_recommend_without_claiming_a_flavor_preference(self):
+        wine = next(p for p in load_catalog() if p.catalog_id == "saracco-moscato-dasti")
+        [hit] = discover([wine], [Tasting(Note("2026-03", "가상", "복숭아 향\n4/5"), "시연")])
+        self.assertFalse(hit.matching_terms())
+        self.assertIn("시음 전체 평점", hit.evidence_text())
+        self.assertNotIn("내 선호와 같은 표현", "\n".join(recommendation_sections(hit)[2]))
+
     def test_recommendation_card_compares_candidate_vintage_not_the_source_tasting(self):
         wine = next(p for p in load_catalog() if p.category == "와인" and len(p.reviews) == 2)
         price = BottlePrice(35000, 750, "가상 매장", "https://example.org", "2026-05-05", True,
@@ -21,7 +56,9 @@ class PublicReviewTests(unittest.TestCase):
         left, center, right = ("\n".join(part) for part in recommendation_sections(hit))
         for term in (source.note.body, "빈티지 2024", "식후", "좋았음"):
             self.assertIn(term, left)
-        for term in (wine.evidence, wine.url, "선호와 일치 · 복숭아", "자료 미확인 · 질감"):
+        self.assertIn("자료 미확인 · 질감", left)
+        self.assertNotIn("자료 미확인 · 질감", center)
+        for term in (wine.evidence, wine.url, "선호와 일치 · 복숭아"):
             self.assertIn(term, center)
         for term in ("후보와 표기 동일", "내 선호와 같은 표현 · 복숭아", "다른 출시판 시음평 1건", "Jeff Porter"):
             self.assertIn(term, right)

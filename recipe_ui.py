@@ -92,8 +92,8 @@ class ProducerPanel(ttk.Frame):
                                                   notebook=self.notebook, skipped_files=skipped)
                 finally:
                     if skipped:
-                        names = ", ".join(skipped[:3]) + (" 외" if len(skipped) > 3 else "")
-                        self.search_notice = f"읽지 못한 기록 파일 {len(skipped)}개 · {names}"
+                        numbers = ", ".join(f"{i}번" for i in skipped[:3]) + (" 외" if len(skipped) > 3 else "")
+                        self.search_notice = f"읽지 못한 기록 파일 {len(skipped)}개 · 추천용 기록 파일 목록의 {numbers}"
             draft = RecipeDraft("", goal) if manual else recipe_sketch(product, goal)
         except TastingChoices as choices:
             self.choices, self.choice_field, self.choice_manual = choices, self.change.get().strip(), manual

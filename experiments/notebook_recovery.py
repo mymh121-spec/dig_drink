@@ -23,6 +23,7 @@ FILENAME = "Notes_260101_120000.txt"
 def recommendations(book, products):
     dialog = object.__new__(CatalogDialog)
     dialog.notebook = book
+    dialog.discovery_mode = False
     message = dialog.find_new_drinks("아직 안 마신 술 추천해줘", products)
     results = [(p.catalog_id, dialog.discoveries[p.key].evidence_text()) for p in dialog.matches]
     return results, message
@@ -175,9 +176,9 @@ def main():
         db_only = Notebook(online_db)
         assert saved_data(db_only, products) == expected
         [saved_trial] = db_only.recipe_versions(trial.recipe_id)
-        assert saved_trial == trial and external.note.body in saved_trial.source_summary
+        assert saved_trial == trial and external.note.body not in saved_trial.source_summary
         stopped, error = recommendations(db_only, products)
-        assert not stopped and "기록을 확인해 주세요" in error and FILENAME in error
+        assert not stopped and "기록을 확인해 주세요" in error and FILENAME not in error
         snapshot(db_only, root / "unlinked.sqlite3")
         unlinked = Notebook(root / "unlinked.sqlite3")
         unlinked.set_recommendation_files([])

@@ -143,7 +143,8 @@ def replay(book, db):
     assert db.execute("PRAGMA foreign_key_check").fetchall() == []
     stored, = Notebook(book.path).recipe_versions(recipe.recipe_id)
     assert stored.draft.goal == FIRST and stored.product_key == f"note:{current}"
-    assert all(s in stored.source_summary for s in ("솔향은 강했고", "가상 배치 B", "식전", kyro.korean_name))
+    assert all(s in stored.source_summary for s in ("가상 배치 B", kyro.korean_name))
+    assert all(s not in stored.source_summary for s in ("솔향은 강했고", "식전"))
     print("Two wishes, two gin candidates: product-only joins produced 4 inferred links; 2 were explicitly chosen.")
     print("The same tasting answered two wishes differently. Relinking removed stale assessments and kept both notes.")
     print("Recipe handoff: original wish and selected tasting snapshot retained in the saved draft.")

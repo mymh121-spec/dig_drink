@@ -4,7 +4,7 @@ import math
 import re
 
 from catalog import catalog_key
-from discovery import Tasting, history
+from discovery import PrivateTastingStore, RecipeReference, Tasting
 from notebook import RecipeDraft
 
 
@@ -182,7 +182,8 @@ def resolve_brief(products, reference, goal, *, require_goal=True, notebook=None
             raise ValueError("내 시음 기록을 열 수 없습니다.")
         reference = reference[local.end():]
         ident = re.match(r"기록\s*(\d{1,18})번(?=\s|처럼|같이|에|[을과]|$)", reference)
-        records = history(notebook, note_id=int(ident[1]) if ident else None, skipped_files=skipped_files)
+        records = PrivateTastingStore(notebook).recipe_references(
+            products, f"{reference} {goal}", note_id=int(ident[1]) if ident else None, skipped_files=skipped_files)
 
         def lookup(label):
             key = catalog_key(label).strip()
@@ -206,10 +207,6 @@ def resolve_brief(products, reference, goal, *, require_goal=True, notebook=None
         if local:
             raise ValueError("앱 시음 기록과 연결한 기록 파일에서 찾지 못했습니다. 술 이름이나 시음일을 확인해 주세요.")
         raise ValueError("카탈로그에서 기준 술을 찾지 못했습니다. 시음한 술이면 ‘내 기록에서 술 이름처럼 …’으로 입력해 주세요.")
-    if local:
-        products_by_key = {p.key: p for p in products}
-        for record in matches:
-            record.linked_product = products_by_key.get(record.key)
     if len(matches) > 1:
         if local:
             raise TastingChoices(sorted(matches, key=lambda r: (r.note.tasted_on, r.note_id or 0), reverse=True), goal)
@@ -349,17 +346,25 @@ def recipe_sketch(reference, goal):
     if not goal:
         raise ValueError("원하는 변화를 입력해 주세요.")
     if isinstance(reference, Tasting):
+        reference = reference.reference_for_goal(goal)
+    if isinstance(reference, RecipeReference):
         product = reference.linked_product
         note = reference.note
         name = note.drink
         base = f"{note.tasted_on}에 남긴 내 시음 기록({note.edition or '출시판 미확인'})을 향미 기준으로 삼는다."
-        flavor_tags = [term for term, _, _ in reference.feedback]
-        flavor_tags.extend(re.findall(r"(?<![가-힣])([가-힣]{1,10}(?:향|맛))(?=[은는이가을를과와도\s,.]|$)", note.body))
+        flavor_tags = reference.flavor_tags
     else:
         product = reference
         name = product.korean_name
         base = ""
-        flavor_tags = []
+        flavor_tags = ()
+    plan = _recipe_plan(product, goal, flavor_tags)
+    return RecipeDraft(f"{name} 변형 · {goal[:44]}", goal, "\n".join(filter(None, (base, plan))))
+
+
+def _recipe_plan(product, goal, terms):
+    """Generate the plan from a public product and the requested flavor terms only."""
+    flavor_tags = list(terms)
     if product and product.recipe_url:
         formula = "대조 배치는 위의 공개 레시피를 기준으로 잡는다."
     elif product:
@@ -384,7 +389,7 @@ def recipe_sketch(reference, goal):
             changes.extend(parsed)
             if not parsed:
                 unresolved.append(clause)
-    lines = [line for line in (base, formula) if line]
+    lines = [formula]
     hop_grams = {}
     if infusion:
         lines.extend(_infusion_plan(infusion, volumes, previous, liters))
@@ -414,4 +419,4 @@ def recipe_sketch(reference, goal):
     for clause in dict.fromkeys(unresolved):
         lines.append(f"• 목표 ‘{clause}’에 대응할 재료·공정은 미정이다. 대조 배치와 비교할 변수 한 가지와 사용량을 입력한다.")
     lines.extend(["", "시음 기록", "대조 배치와 각 시험 배치를 같은 조건에서 비교한다. 목표 향미의 강도, 그대로 남기고 싶은 특성, 다음에 바꿀 양을 적는다."])
-    return RecipeDraft(f"{name} 변형 · {goal[:44]}", goal, "\n".join(lines))
+    return "\n".join(lines)

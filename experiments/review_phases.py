@@ -52,7 +52,7 @@ def baseline(path, overwrite):
     shown = next(s.splitlines()[0] for s in public if s.startswith(TERM + "  ｜"))
     ref, draft = reference(reopened, ident)
     print("현재 앱", "기존 응답 수정" if overwrite else "새 응답 추가", shown,
-          "취향 일치·미시음 추천", modes(reopened), "초안 출처 응답", len(ref.feedback))
+          "취향 일치·미시음 추천", modes(reopened), "시음 응답", len(observations))
     return draft
 
 
@@ -80,7 +80,8 @@ def negative_control(path):
         novel = TARGET in dialog.matches
         assert (liked, novel) == modes(book)
         ref, draft = reference(book, ident)
-        assert ref.feedback == [(TERM, sense, pref)] and draft.goal == KEEP
+        assert history(book, note_id=ident)[0].feedback == [(TERM, sense, pref)]
+        assert not hasattr(ref, "feedback") and draft.goal == KEEP
         drafts.add(draft)
         print(f"다른 긍정 기록 1건 + {sense} / {pref} · {match.label} · 미시음 추천 {novel}")
     assert len(drafts) == 1

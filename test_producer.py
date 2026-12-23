@@ -181,15 +181,19 @@ class ProducerTests(unittest.TestCase):
             self.assertIn("시연 B", str(caught.exception))
             request = "내 시음 기록에서 가상 물결 진 시연 B처럼 꽃향은 유지하고 유자 껍질을 더해줘"
             selected, goal = resolve_brief(self.products, request, "", notebook=book)
-            self.assertEqual(selected.note, second)
+            self.assertEqual((selected.note.drink, selected.note.edition, selected.note.tasted_on),
+                             (second.drink, second.edition, second.tasted_on))
+            self.assertFalse(hasattr(selected.note, "body"))
             draft = recipe_sketch(selected, goal)
             self.assertIn("꽃향 유지", draft.plan)
             self.assertIn("시험 시료에만 유자 껍질", draft.plan)
             self.assertNotIn("구운 빵", draft.plan)
             saved = book.create_recipe(selected, draft)
             self.assertEqual((saved.product_key, saved.source_kind, saved.source_url), (f"note:{bid}", "내 시음 기록", ""))
-            for text in (second.body, second.conditions, second.edition, second.tasted_on, "못 느꼈음"):
+            for text in (second.edition, second.tasted_on):
                 self.assertIn(text, saved.source_summary)
+            for text in (second.body, second.conditions, "못 느꼈음", "구운 빵 향"):
+                self.assertNotIn(text, saved.source_summary)
             book.save(replace(second, body="나중에 수정한 메모"), bid)
             revised = book.revise_recipe(saved.recipe_id, 1, replace(draft, plan="두 번째 시험"))
             reopened = Notebook(book.path)
@@ -219,8 +223,10 @@ class ProducerTests(unittest.TestCase):
             saved = book.create_recipe(reference, draft)
             self.assertEqual(saved.product_key, f"note:{linked}")
             self.assertEqual((saved.source_kind, saved.source_url), ("내 시음 기록 + 공개 레시피", self.ale.recipe_url))
-            for detail in (note.body, note.conditions, note.edition, self.ale.recipe_summary):
+            for detail in (note.edition, self.ale.recipe_summary):
                 self.assertIn(detail, saved.source_summary)
+            for detail in (note.body, note.conditions):
+                self.assertNotIn(detail, saved.source_summary)
             book.unlink_interest_tasting(interest, linked)
             current, _ = resolve_brief(self.products, f"내 기록에서 기록 {linked}번", goal, notebook=book)
             self.assertIsNone(current.linked_product)
@@ -253,7 +259,8 @@ class ProducerTests(unittest.TestCase):
             self.assertEqual(txt.read_bytes(), original)
             self.assertTrue(saved.product_key.startswith("journal:"))
             self.assertIn("2026-05-21", saved.source_summary)
-            self.assertIn(txt.name, saved.source_summary)
+            self.assertNotIn(txt.name, saved.source_summary)
+            self.assertIn("연결한 기록 파일", saved.source_summary)
             self.assertNotIn(str(folder), saved.source_summary)
             self.assertEqual(saved.source_url, "")
             txt.unlink()
@@ -310,7 +317,7 @@ class ProducerTests(unittest.TestCase):
                 ref, _ = resolve_brief(self.products, f"내 기록에서 {name}처럼 단맛은 줄여줘", "",
                                        notebook=book, skipped_files=skipped)
                 self.assertEqual(ref.note_id, expected_id)
-                self.assertCountEqual(skipped, ["누락.md", bad.name])
+                self.assertEqual(skipped, [i for i, path in enumerate(book.recommendation_files(), 1) if path != good])
                 self.assertNotIn("누락", ref.recipe_source.summary)
 
     def test_sketch_is_only_persisted_on_save_and_tastings_link_to_a_version(self):

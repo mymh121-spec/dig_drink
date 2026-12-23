@@ -49,14 +49,14 @@ def baseline(path, product, catalog, audit):
         second.save_observation(note_id, replace(opened, perceived="느꼈음", preference="좋았음"), obs_id)
         assert "appleton-estate-signature" in suggestions(book, catalog)
         plan = make_recipe(book, catalog, note_id)
-        assert "복숭아 · 느꼈음 · 좋았음" in plan.source_summary
+        assert "복숭아 · 느꼈음 · 좋았음" not in plan.source_summary
         # FeedbackDialog.save sends all five fields as they appear in the open form.
         book.save_observation(note_id, replace(opened, source_url=PORTER_2025.url), obs_id)
         [(_, actual)] = book.observations(note_id)
         assert (actual.perceived, actual.preference) == ("잘 모르겠음", "미평가")
         assert "appleton-estate-signature" not in suggestions(book, catalog)
         next_plan = make_recipe(book, catalog, note_id)
-        assert "복숭아 · 잘 모르겠음 · 미평가" in next_plan.source_summary
+        assert next_plan.source_summary == plan.source_summary and "잘 모르겠음" not in next_plan.source_summary
         assert book.recipe_versions(plan.recipe_id) == [plan]
         assert book.observations(other_id) == other_before
         if audit:
@@ -144,7 +144,7 @@ def corrected(path, product, catalog, audit):
         assert suggestions(book, catalog) == before
         next_plan = make_recipe(book, catalog, note_id)
         assert book.recipe_versions(plan.recipe_id) == [plan]
-        assert next_plan.source_summary == plan.source_summary and "복숭아 · 느꼈음 · 좋았음" in plan.source_summary
+        assert next_plan.source_summary == plan.source_summary and "복숭아 · 느꼈음 · 좋았음" not in plan.source_summary
         assert next_plan.draft == plan.draft
         assert choose_origin(db, note_id, obs_id, revision, "")
         assert binding(db, obs_id) == (revision + 1, "") and book.observations(note_id) == saved

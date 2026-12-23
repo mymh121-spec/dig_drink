@@ -170,18 +170,19 @@ def contrast(path):
     assert set(reasons) == {r.note_id for r in available} and len(reasons) == 3
     for name, text in (("추천 이유", suggestion.evidence_text()), ("생산자 선택 목록", menu)):
         print(name, "· 구분 가능한 시음 조건", sum(c in text for c, _ in sessions), "/ 3")
-    # 두 화면 모두 동일한 기록 번호로 감지·선호와 그날의 조건을 연결한다.
+    # 시음 조건과 응답은 로컬 근거에서만 확인한다.
     for row in available:
         reason = reasons[row.note_id]
+        row = reason.tasting
         term, perceived, preference = row.feedback[0]
         assert (row.note.conditions, preference) in sessions and reason.positive == (preference == "좋았음")
         print(f"기록 {row.note_id} · {row.note.edition} · {row.note.conditions} · {term} {perceived} · {preference}")
-    chosen, = [r for r in available if r.note.conditions == "10분 후"]
+    chosen, = [r.tasting for r in reasons.values() if r.tasting.note.conditions == "10분 후"]
     ref, target = resolve_brief(CATALOG, f"내 기록에서 기록 {chosen.note_id}번", goal, notebook=book)
     saved = book.create_recipe(ref, recipe_sketch(ref, target))
     reopened, = Notebook(path).recipe_versions(saved.recipe_id)
     assert reopened.draft.goal == goal and reopened.product_key == f"note:{chosen.note_id}"
-    assert "10분 후" in reopened.source_summary and "복숭아 · 느꼈음 · 좋았음" in reopened.source_summary
+    assert "10분 후" not in reopened.source_summary and "복숭아 · 느꼈음 · 좋았음" not in reopened.source_summary
     assert "30분 후" not in reopened.source_summary and "잔에 따른 직후" not in reopened.source_summary
 
 

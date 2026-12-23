@@ -105,8 +105,8 @@ def check_journals(folder):
     undated.write_text("감귤 향이 싫었다.", encoding="utf-8")
     assert not discover([CITRUS], history(book))
     snapshot = Notebook(book.path).recipe_versions(saved.recipe_id)[0].source_summary
-    assert original in snapshot and "기본일 적용" in snapshot
-    print("연결 파일 편집 후 후보 1 → 0. 이전 레시피의 시음 문장과 기본일 표기 보존.")
+    assert original not in snapshot and "기본일 적용" in snapshot
+    print("연결 파일 편집 후 후보 1 → 0. 레시피에 기본일 표기를 보존하고 시음 문장은 제외.")
 
 
 def check_past_recommendations(folder):

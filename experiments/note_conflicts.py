@@ -157,7 +157,9 @@ def editors(first, second, ident, revised, draft):
             with patch("recipe_ui.RecipeDialog") as editor:
                 right.producer.propose()
                 args = editor.call_args.kwargs
-                assert args["product"].note == revised
+                label = args["product"].note
+                assert (label.drink, label.tasted_on, label.edition) == (revised.drink, revised.tasted_on, revised.edition)
+                assert not hasattr(label, "body")
                 saved = second.create_recipe(args["product"], args["draft"])
             right.fields["conditions"].set(draft.conditions)
             assert right.form_note() == draft
@@ -204,7 +206,7 @@ def replay(path, use_tk):
         saved = make_recipe(right, CATALOG, ident)
         right.save(draft, ident)
     assert read(left, ident) == draft and set(suggestions(left, CATALOG)) == {TARGET.catalog_id}
-    assert revised.edition in saved.source_summary and revised.body in saved.source_summary
+    assert revised.edition in saved.source_summary and revised.body not in saved.source_summary
     assert left.recipe_versions(saved.recipe_id) == [saved]
 
     # Replay the stale attempt and a third edit during confirmation.

@@ -267,6 +267,12 @@ def recommend(products: Iterable[Product], text: str) -> DrinkResult:
     while position < len(request):
         word = next((term for term in words if request.startswith(term, position)), "")
         filler = next((term for term in _FILLER if request.startswith(term, position)), "")
+        # After whitespace removal, "향 미국" and "향 이탈리아" look like 향미 and 향이.
+        # Prefer a shorter complete particle if a catalog term starts inside it.
+        for length in range(1, len(filler)):
+            if filler[:length] in _FILLER and any(request.startswith(t, position + length) for t in words):
+                filler = filler[:length]
+                break
         if filler and len(filler) > len(word):
             position += len(filler)
             continue

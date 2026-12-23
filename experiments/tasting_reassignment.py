@@ -237,7 +237,7 @@ def current_choice(dialog, index):
     old = dialog.matches[index]
     if index >= len(latest) or latest[index].product.key != old.key:
         return False
-    return dialog.discoveries[old.key].evidence_text() == latest[index].evidence_text()
+    return dialog.discoveries[old.key] == latest[index].summary
 
 
 def numbered_import(dialog, number):
@@ -273,6 +273,11 @@ def check_windows(root, folder):
                 ui.load_note(book.save(BASE, interest_id=links[A.key][0]), BASE)
             ui.fields["drink"].set(B.korean_name)
             ui.save()
+            if pending:
+                error.assert_called_once()
+                assert ui.open_id is None and not book.search(B.korean_name)
+                win.destroy()
+                continue
             assert ui.open_id and ui.open_note.drink == B.korean_name
             inspect(book, ui.open_id, False)
             with patch("app.show_public_comparison") as view:
@@ -322,7 +327,7 @@ def check_windows(root, folder):
                 assert direct.call_count == 2
             error.assert_not_called()
         win.destroy()
-    print("Tk · 관심 제품에서 시음 시작, 이전 시음 수정 모두 이름은 B, 비교와 초안은 A · 정정 후 B")
+    print("Tk · 관심 제품과 이름이 다른 새 시음은 보류 · 이전 시음 수정 후 연결 정정 확인")
     print("Tk · 첫 번째 술 직구는 정정 전 목록의 B 유지 · 번호 재확인으로 변경 감지 · 새 추천 후 A")
 
 

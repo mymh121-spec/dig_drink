@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 from unittest.mock import Mock, patch
 
-from discovery import read_journal
+from discovery import PrivateTastingStore, history, read_journal
 from experiments.producer_reference import current_records, GOAL
 from notebook import Note, Notebook
 from producer import recipe_sketch
@@ -33,7 +33,8 @@ def consumer(book):
     dlg = case.dialog
     dlg.products = [case.beer, case.gin]
     dlg.notebook, dlg.conversational, dlg.release_matches, dlg.open_at = book, True, {}, None
-    for button in ("source", "interest_button", "recipe_button", "retailers_button",
+    dlg.start_tasting = None
+    for button in ("source", "interest_button", "recipe_button", "retailers_button", "card_button", "taste_button",
                    "price_button", "releases_button", "evidence_button"):
         setattr(dlg, button, Mock())
     del dlg.render  # use CatalogDialog.render with a mock Text widget
@@ -61,13 +62,19 @@ def identity(book, record):
     # Keep resolved local paths in memory only, never in public results or the database export.
     origins = () if record.note_id else tuple(path for path in book.recommendation_files()
                                              if path.name == record.source and record.note in read_journal(path))
-    return record.recipe_source, record.key, origins
+    return record.recipe_source.key, record.note, origins
+
+
+def local_record(book, reference):
+    return next(r for r in history(book) if r.recipe_source.key == reference.local_key)
 
 
 def reasons(book, dlg, product_key):
     hit = dlg.discoveries.get(product_key)
     if not hit:
         return ()
+    candidate = next(p for p in dlg.matches if p.key == product_key)
+    hit = PrivateTastingStore(book).local_evidence(hit, candidate, dlg.discovery_pool, catalog=dlg.products)
     return tuple((identity(book, r.tasting), r.term, r.passage, r.positive, r.bottle_rating) for r in hit.reasons)
 
 
@@ -95,8 +102,8 @@ def trial(folder, action):
     previous = reasons(book, dlg, item.key)
     panel = producer(book, dlg.products)
     shown = panel.choices.records[0]
-    selected = identity(book, shown)
-    assert shown.note.body == LIKE and previous
+    selected = identity(book, local_record(book, shown))
+    assert selected[1].body == LIKE and previous
     saved = book.create_recipe(shown, recipe_sketch(shown, GOAL))
     writer = Notebook(book.path)
     with closing(sqlite3.connect(book.path)) as db:
@@ -128,7 +135,7 @@ def trial(folder, action):
     # Ask again in the original window, including the actual evidence inserted into the view.
     dlg.detail.reset_mock()
     dlg.submit_request("왜 추천했어?")
-    assert any(LIKE in call.args[1] for call in dlg.detail.insert.call_args_list)
+    displayed = any(LIKE in call.args[1] for call in dlg.detail.insert.call_args_list)
     panel.reference.get.return_value = "1번"
     with patch("recipe_ui.RecipeDialog") as editor:
         panel.propose()
@@ -138,8 +145,9 @@ def trial(folder, action):
     # Re-evaluate the original request and the actual selected source, never reuse a slot number.
     fresh = consumer(book)
     checked = reasons(book, fresh, item.key)
+    assert displayed == bool(checked)
     candidates = current_records(book, item, NAME)
-    exact = [r for r in candidates if identity(book, r) == selected]
+    exact = [r for r in candidates if identity(book, local_record(book, r)) == selected]
     assert len(exact) <= 1
     if action == "동명 시음 추가":
         assert exact and exact[0] != candidates[0]
@@ -147,7 +155,7 @@ def trial(folder, action):
         assert fresh.matches[0].key != item.key
     # A preview isn't a write. Keep the original version's source snapshot for future reference.
     versions = Notebook(book.path).recipe_versions(saved.recipe_id)
-    assert list(versions) == [saved] and LIKE in saved.source_summary and len(book.recipes()) == 1
+    assert list(versions) == [saved] and LIKE not in saved.source_summary and len(book.recipes()) == 1
     return db_changed, previous != checked, not exact
 
 

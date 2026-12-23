@@ -255,19 +255,21 @@ def flow(path):
     app.notebook = book
     app.can_leave, app.load_note, app.body, app.status, app.editor_title, app.refresh = (Mock() for _ in range(6))
     assert app.start_interest_tasting(interest)
-    app.open_id, pending = app.load_note.call_args.args
+    app.open_id, app.open_note = app.load_note.call_args.args
+    pending = app.open_note
+    app.pending_product = app.request_window = None
     note = Note("2026-11-01", pending.drink, "감귤 향은 무난. 재구매 의사 있음.")
     app.form_note = Mock(return_value=note)
     app.save()
     (ident, saved), = book.interest_tastings(interest.id)
     assert note == saved
     d.submit_request(REQUEST)
-    before = {p.catalog_id: d.discoveries[p.key] for p in d.matches}
+    before = {p.catalog_id: p for p in d.matches}
     indirect = {"kyro-gin", "appleton-estate-signature", "gorilla-busan-pale-ale"}
     assert set(before) == indirect | {"solsongju-13"} and beer not in d.matches
-    reasons = before["kyro-gin"].reasons
-    assert len(reasons) == 1 and reasons[0].passage == note.body
     d.submit_request("퀴뢰 진 보여줘")
+    reasons = d.selected_evidence().reasons
+    assert len(reasons) == 1 and reasons[0].passage == note.body
     assert d.matches[d.listing.curselection()[0]].catalog_id == "kyro-gin"
     d.submit_request("그건 재구매 얘기였어")
     print("현재 앱 정정 응답", d.reply.set.call_args.args[0][:90], "남은 후보", len(d.matches))
@@ -277,13 +279,13 @@ def flow(path):
     after = revised(reopened, CATALOG)
     assert set(after) == {"solsongju-13"}
     assert reopened.interest_tastings(interest.id) == [(ident, note)] and not reopened.observations(ident)
-    print("가상 시음 후", [s.product.korean_name for s in before.values()],
+    print("가상 시음 후", [s.korean_name for s in before.values()],
           "· 재구매로 정정 후", [s.product.korean_name for s in after.values()])
     ref, goal = resolve_brief(CATALOG, f"내 기록에서 기록 {ident}번처럼 솔향을 유지해줘", "", notebook=reopened)
     draft = recipe_sketch(ref, goal)
     item = reopened.create_recipe(ref, draft)
     version, = Notebook(path).recipe_versions(item.recipe_id)
-    assert note.body in version.source_summary and "재구매" not in version.draft.goal
+    assert note.body not in version.source_summary and "재구매" not in version.draft.goal
     assert ref.linked_product.key == beer.key and version.draft.goal == "솔향을 유지해줘"
     reopened.save_observation(ident, Observation("감귤", "느꼈음", "좋았음"))
     restored = revised(reopened, CATALOG)

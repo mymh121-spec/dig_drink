@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from catalog import load_catalog
-from discovery import Tasting
+from discovery import RecipeReference, Tasting
 from notebook import Note, Notebook
 from producer import recipe_sketch, resolve_brief
 
@@ -28,7 +28,7 @@ AMOUNT = re.compile(r"기주 \d+(?:\.\d+)?(?:mL|cL|L)로 단맛을 줄여줘")
 
 def snapshot(reference, generated):
     """실험에서 자동 작성 직후만 별도 보관하는 정보. 기존 레시피에 이 정보가 있다고 가정하지 않는다."""
-    product = reference.linked_product if isinstance(reference, Tasting) else reference
+    product = reference.linked_product if isinstance(reference, (RecipeReference, Tasting)) else reference
     return {
         "source": dict(reference.recipe_source._asdict()),
         "catalog_id": product.catalog_id,
@@ -41,7 +41,7 @@ def preview(reference, origin, form):
     """고정된 구상 문장에서 용량만 바뀌는 경우에만 새 문구를 제안한다."""
     if not origin or not AMOUNT.fullmatch(form.goal):
         return None
-    product = reference.linked_product if isinstance(reference, Tasting) else reference
+    product = reference.linked_product if isinstance(reference, (RecipeReference, Tasting)) else reference
     if not product or not product.fruit_infusion:
         return None
     old_goal = origin["generated"]["goal"]
@@ -332,14 +332,14 @@ def linked_tasting(folder, reference):
     book.save(replace(note, body="가상 메모 정정"), note_id)
     edited = read_source()
     assert recipe_sketch(edited, OLD) == initial
-    assert preview(edited, source, modified) is None
+    assert preview(edited, source, modified) == preview(tasting, source, modified)
     book.save(note, note_id)
     assert preview(read_source(), source, modified) is not None
     assert book.unlink_interest_tasting(interest, note_id)
     assert preview(read_source(), source, modified) is None
     assert Notebook(book.path).recipe_versions(saved.recipe_id) == [saved]
-    assert note.body in saved.source_summary
-    print("기준 시음 · 본문만 바뀌거나 제품 연결이 풀리면 두 경우 모두 재확인")
+    assert note.body not in saved.source_summary
+    print("기준 시음 · 본문은 초안에서 제외하고 제품 연결이 풀리면 재확인")
 
 
 if __name__ == "__main__":

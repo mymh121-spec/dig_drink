@@ -6,6 +6,7 @@ from pathlib import Path
 
 from catalog import Product, Release, load_catalog, match_preferences, matching_releases, search_products
 from notebook import FlavorSummary, Note, Notebook, Observation
+from taste_profile import FlavorCounts
 
 
 class CatalogTests(unittest.TestCase):
@@ -249,7 +250,7 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual([item.product for item in results], [tagged])
         [match] = results
         self.assertEqual(match.label, "좋았던 표현 일치")
-        self.assertEqual(match.matches, (profile,))
+        self.assertEqual(match.matches, (FlavorCounts("CAFÉ ROSE", (), (("좋았음", 2),)),))
 
     def test_flavor_alias_is_searchable_and_ingredient_and_pairing_terms_stay_searchable(self):
         product = replace(self.gin, tags=("밀",), flavor_tags=("Cédrat", "시트론"), ingredient_tags=("흑밀", "black wheat"),
@@ -259,7 +260,7 @@ class CatalogTests(unittest.TestCase):
                 self.assertEqual(search_products([product], query), [product])
         profiles = [FlavorSummary(term, (), {}, {"좋았음": 1}) for term in ("흑밀", "생선", "cedrat")]
         [match] = match_preferences([product], profiles)
-        self.assertEqual(match.matches, (profiles[2],))
+        self.assertEqual(match.matches, (FlavorCounts("Cédrat", (), (("좋았음", 1),)),))
         with self.assertRaises(ValueError):
             product.reference_observation("흑밀")
 
@@ -284,7 +285,7 @@ class CatalogTests(unittest.TestCase):
         pine = FlavorSummary("솔향", (), {}, {"아쉬웠음": 1})
         self.assertEqual(search_products([pale_ale], "캐스케이드 홉"), [pale_ale])
         [match] = match_preferences([pale_ale], [hops, pine])
-        self.assertEqual(match.matches, (pine,))
+        self.assertEqual(match.matches, (FlavorCounts("솔향", (), (("아쉬웠음", 1),)),))
         self.assertEqual(match.label, "아쉬웠던 표현 일치")
 
     def test_perception_and_neutral_ratings_do_not_become_preferences(self):
@@ -318,7 +319,8 @@ class CatalogTests(unittest.TestCase):
             ("N2", "아쉬웠던 표현 일치"), ("N1", "아쉬웠던 표현 일치"),
         ])
         combined = next(item for item in matches if item.product.name == "M1")
-        self.assertCountEqual(combined.matches, [liked, disliked])
+        self.assertCountEqual([(m.descriptor, m.preference_counts) for m in combined.matches],
+                              [(m.descriptor, m.preference_counts) for m in (liked, disliked)])
 
     def test_tasting_preference_edit_refreshes_label_and_preserves_context_and_reference(self):
         notebook = Notebook(self.path.with_name("test.sqlite3"))
@@ -335,10 +337,11 @@ class CatalogTests(unittest.TestCase):
         original = notebook.flavor_summary()
         [after] = match_preferences(self.products, original)
         self.assertEqual((after.product, after.label), (self.gin, "아쉬웠던 표현 일치"))
-        self.assertEqual(after.matches, tuple(original))
         [profile] = after.matches
+        self.assertEqual(profile.descriptor, original[0].descriptor)
         self.assertEqual(profile.preference_counts, {"아쉬웠음": 1})
-        [evidence] = profile.tastings
+        self.assertFalse(hasattr(profile, "tastings"))
+        [evidence] = original[0].tastings
         self.assertEqual((evidence.note_id, evidence.note, evidence.observations), (note_id, note, (revised,)))
 
 

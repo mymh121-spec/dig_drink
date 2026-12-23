@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from catalog import load_catalog
 from demo import demo_notebook
-from discovery import discover, history
+from discovery import combined_budget, discover, history
 from drink_request import recommend
 from freellmapi import SearchError, Settings, suggest_query
 from search_assistant_ui import SearchAssistant, _request
@@ -60,6 +60,39 @@ class FreeLLMAPITests(unittest.TestCase):
         self.assertTrue(query.startswith("아직 안 마신 30000~50000원"))
         self.connect.assert_called_once_with("127.0.0.1", 3001, timeout=30)
         self.assertEqual(json.loads(self.conn.request.call_args.args[2])["model"], "demo/test")
+
+    def test_catalog_combinations_survive_the_editable_preview(self):
+        products = load_catalog()
+        combinations = {(country, kind, term) for p in products for term in p.flavor_tags
+                        for country in (None, p.country) for kind in (None, p.category)}
+        self.assertGreaterEqual(len(combinations), 242)
+        with patch("freellmapi._complete") as complete, patch("freellmapi.load_catalog", return_value=products):
+            for country, category, term in combinations:
+                with self.subTest(country=country, category=category, term=term):
+                    expected = tuple(p for p in products if term in p.flavor_tags
+                                     and (not country or p.country == country)
+                                     and (not category or p.category == category))
+                    complete.return_value = dict(country=country, category=category, include=[term], exclude=[])
+                    preview = suggest_query("가상 향미 조건", self.settings)
+                    self.assertEqual(recommend(products, preview).products, expected)
+        self.connect.assert_not_called()
+
+    def test_unit_budget_is_local_and_preserved_when_accepted(self):
+        for phrase in ("100mL당 2천원 이하", "100 밀리리터 기준 1200원 초과 2000원 미만",
+                       "100㎖당 1천원대", "100ml당 0원 이상", "한 병에 5천원 이하"):
+            with self.subTest(phrase=phrase):
+                preview = suggest_query(phrase + " 감귤 향 나는 국내 맥주", self.settings)
+                self.assertEqual(combined_budget(preview)[1], combined_budget(phrase)[1])
+                sent = json.loads(self.conn.request.call_args.args[2])["messages"][-1]["content"]
+                self.assertEqual(sent, "감귤 향 나는 국내 맥주")
+
+    def test_unclear_prices_are_rejected_before_sending_a_prompt(self):
+        for phrase in ("두 병", "2병당", "6병 묶음", "1,100mL당", "1리터당", "한 팩", "100mL당 한 병"):
+            with self.subTest(phrase=phrase), self.assertRaisesRegex(SearchError, "한 병"):
+                suggest_query(phrase + " 5천원 이하 맥주", self.settings)
+        with self.assertRaisesRegex(SearchError, "100mL당"):
+            suggest_query("100mL당 국내 맥주", self.settings)
+        self.connect.assert_not_called()
 
     def test_rejects_keys_in_text_or_model_unapproved_ports_and_note_commands_before_network(self):
         for text, settings in (("맥주", Settings("test", 8080)), ("맥주", Settings("bad\nheader")),

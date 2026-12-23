@@ -112,7 +112,7 @@ def compare(book, stage, structured=False):
         assert not reference.linked_product and not reference.key
         item = book.create_recipe(reference, recipe_sketch(reference, GOAL))
         saved, = book.recipe_versions(item.recipe_id)
-        assert "2026-06-14 · 배치 2" in saved.source_summary and "사과 향이 좋았다." in saved.source_summary
+        assert "2026-06-14 · 배치 2" in saved.source_summary and "사과 향이 좋았다." not in saved.source_summary
         assert all(term not in saved.source_summary for term in FLAVORS[1:])
         assert saved.source_kind == "내 시음 기록" and not saved.source_url
 
@@ -131,8 +131,8 @@ def same_day(book):
     saved = book.create_recipe(chosen, recipe_sketch(chosen, GOAL))
     loaded, = book.recipe_versions(saved.recipe_id)
     assert loaded.product_key == chosen.recipe_source.key
-    assert chosen.note.body in loaded.source_summary and "사과 향이 좋았다." not in loaded.source_summary
-    print("같은 날 같은 배치 · 메모 두 건 유지 · 동일 사본 한 건 제외 · 선택한 메모만 저장")
+    assert chosen.note.body not in loaded.source_summary and "사과 향이 좋았다." not in loaded.source_summary
+    print("같은 날 같은 배치 · 메모 두 건 유지 · 동일 사본 한 건 제외 · 선택한 메모의 식별자만 저장")
 
 
 def run(use_markdown_it):

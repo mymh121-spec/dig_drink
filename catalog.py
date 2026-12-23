@@ -9,7 +9,8 @@ from fractions import Fraction
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from notebook import FlavorSummary, Observation, RecipeSource, edition_label, label_key, search_key
+from notebook import PERCEPTION, PREFERENCE, FlavorSummary, Observation, RecipeSource, edition_label, label_key, search_key
+from taste_profile import FlavorCounts
 
 
 @dataclass(frozen=True)
@@ -31,6 +32,27 @@ class PublicReview:
     descriptors: tuple[str, ...]
     url: str
     edition: str = ""
+
+
+@dataclass(frozen=True)
+class UnitBudget:
+    """KRW per 100 mL. Compare the exact fraction, including strict limits."""
+    low: int = 0
+    high: int | None = None
+    low_open: bool = False
+    high_open: bool = False
+
+    def includes(self, amount):
+        above = amount > self.low if self.low_open else amount >= self.low
+        return above and (self.high is None or (amount < self.high if self.high_open else amount <= self.high))
+
+    def intersect(self, other):
+        low, low_open = max((b.low, b.low_open) for b in (self, other))
+        high, inclusive = min(((b.high, not b.high_open) for b in (self, other) if b.high is not None),
+                              default=(None, True))
+        if high is not None and (high <= 0 or high < low or (high == low and (low_open or not inclusive))):
+            raise ValueError("100mL당 예산 범위가 겹치지 않습니다. 금액을 확인해 주세요.")
+        return UnitBudget(low, high, low_open, not inclusive)
 
 
 @dataclass(frozen=True)
@@ -73,6 +95,8 @@ class BottlePrice:
                 f" · {self.shop} · {self.checked_on} · {state}")
 
     def fits_budget(self, bounds, today):
+        if isinstance(bounds, UnitBudget):
+            return self.bottles == 1 and self.comparable(today) and bounds.includes(self.per_100_ml)
         low, high = bounds or (0, None)
         return self.bottles == 1 and self.comparable(today) and low <= self.krw and (high is None or self.krw <= high)
 
@@ -184,8 +208,9 @@ class Product:
                 latest[quote.offer_key] = quote
 
         def priority(q):
+            amount = q.per_100_ml if isinstance(bounds, UnitBudget) else q.krw
             return (q.bottles != 1, not q.fits_budget(bounds, today), not q.comparable(today),
-                    q.krw if q.comparable(today) else 0, -date.fromisoformat(q.checked_on).toordinal(), q.offer_key)
+                    amount if q.comparable(today) else 0, -date.fromisoformat(q.checked_on).toordinal(), q.offer_key)
 
         ordered = sorted(latest.values(), key=priority)
         primary = ordered.pop(0) if ordered and ordered[0].bottles == 1 else None
@@ -483,16 +508,17 @@ def search_products(products: list[Product], query: str = "", country: str = "",
 @dataclass(frozen=True)
 class PreferenceMatch:
     product: Product
-    matches: tuple[FlavorSummary, ...]
+    matches: tuple[FlavorCounts, ...]
     label: str
 
 
-def _preference_signals(summary: FlavorSummary) -> set[str]:
+def _preference_signals(summary: FlavorCounts) -> set[str]:
+    counts = summary.preference_counts
     return {answer for answer in ("좋았음", "아쉬웠음", "응답 혼재")
-            if summary.preference_counts.get(answer, 0) > 0}
+            if counts.get(answer, 0) > 0}
 
 
-def has_preference(summary: FlavorSummary) -> bool:
+def has_preference(summary: FlavorCounts) -> bool:
     return bool(_preference_signals(summary))
 
 
@@ -500,9 +526,24 @@ def _tag_key(text: str) -> str:
     return " ".join(catalog_key(text).split())
 
 
-def match_preferences(products: list[Product], summaries: list[FlavorSummary]) -> list[PreferenceMatch]:
+def catalog_profiles(products, summaries):
+    """Use the catalog spelling. User-written descriptors and source data stay private."""
+    vocabulary = {_tag_key(tag): tag for product in products for tag in product.flavor_tags}
+
+    def counts(values, allowed):
+        return tuple((label, values[label]) for label in (*allowed, "응답 혼재")
+                     if type(values.get(label)) is int and values[label] > 0)
+
+    for summary in summaries:
+        tag = vocabulary.get(_tag_key(summary.descriptor))
+        if tag is not None:
+            yield FlavorCounts(tag, counts(summary.perceived_counts, PERCEPTION),
+                               counts(summary.preference_counts, PREFERENCE))
+
+
+def match_preferences(products: list[Product], summaries: list[FlavorSummary | FlavorCounts]) -> list[PreferenceMatch]:
     profiles = defaultdict(list)
-    for index, summary in enumerate(summaries):
+    for index, summary in enumerate(catalog_profiles(products, summaries)):
         signals = _preference_signals(summary)
         if signals:
             profiles[_tag_key(summary.descriptor)].append((index, summary, signals))

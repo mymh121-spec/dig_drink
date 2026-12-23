@@ -2,18 +2,29 @@
 
 import hashlib
 import re
+import sqlite3
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
-from fractions import Fraction
 from pathlib import Path
 
-from catalog import Product, catalog_key, price_edition_key
+from catalog import Product, UnitBudget, catalog_key, catalog_profiles, price_edition_key
 from notebook import Note, RecipeSource, import_key_for, notes_from_markdown, tasting_response
+from taste_profile import Recommendation, Signal, rank
 
 
-@dataclass
+def _requested_flavors(products, request):
+    """Limit custom names to flavor terms that also occur in the user's request."""
+    terms = {tag for p in products for tag in p.flavor_tags if tag in request}
+    for match in re.finditer(r"(?<![가-힣])([가-힣]{1,10})(\s*)(향|맛)(?=[은는이가을를과와도\s,.]|$)", request):
+        terms.add(match[0])
+        if match[2]:
+            terms.add(match[1])
+    return terms
+
+
+@dataclass(repr=False)
 class Tasting:
     note: Note
     source: str
@@ -22,25 +33,57 @@ class Tasting:
     note_id: int | None = None
     linked_product: Product | None = None
 
+    def recipe_reference(self, vocabulary, linked_product=None):
+        """Keep only local picker metadata and known terms, never a copy of the journal."""
+        note = self.note
+        if self.note_id is not None:
+            key = f"note:{self.note_id}"
+            source = f"앱 기록 {self.note_id}번"
+        else:
+            fields = (import_key_for(note), note.edition, note.conditions)
+            key = "journal:" + hashlib.sha256("\0".join(fields).encode("utf-8")).hexdigest()
+            source = "연결한 기록 파일" + (" (기본일 적용)" if "기본일 적용" in self.source else "")
+        terms = [term for term, _, _ in self.feedback]
+        terms.extend(re.findall(r"(?<![가-힣])([가-힣]{1,10}(?:향|맛))(?=[은는이가을를과와도\s,.]|$)", note.body))
+        tags = tuple(dict.fromkeys(term for term in terms if term in vocabulary))
+        label = TastingLabel(note.drink, note.tasted_on, note.edition)
+        return RecipeReference(label, self.note_id, source, key, tags, linked_product or self.linked_product)
+
+    def reference_for_goal(self, goal):
+        products = (self.linked_product,) if self.linked_product else ()
+        return self.recipe_reference(_requested_flavors(products, goal))
+
+    @property
+    def recipe_source(self):
+        return self.recipe_reference(()).recipe_source
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class TastingLabel:
+    drink: str
+    tasted_on: str
+    edition: str
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class RecipeReference:
+    """Local selection and provenance only. Never pass this label to external helpers."""
+    note: TastingLabel
+    note_id: int | None
+    source: str
+    local_key: str
+    flavor_tags: tuple[str, ...]
+    linked_product: Product | None
+
     @property
     def recipe_source(self):
         note = self.note
         lines = [f"{note.tasted_on} · {note.edition or '출시판 미확인'} · {self.source}"]
-        if self.note_id is not None:
-            key = f"note:{self.note_id}"
-            lines[0] += f" · 기록 {self.note_id}번"
-        else:
-            fields = (import_key_for(note), note.edition, note.conditions)
-            key = "journal:" + hashlib.sha256("\0".join(fields).encode("utf-8")).hexdigest()
-        if note.conditions:
-            lines.append("시음 조건 · " + note.conditions)
-        lines.append(note.body)
-        lines.extend(f"향미 피드백 · {term} · {perceived} · {preference}" for term, perceived, preference in self.feedback)
         if self.linked_product:
             public = self.linked_product.recipe_source
             lines.extend(("", f"연결한 제품 · {public.name} · {public.kind} (제품 전체 기준)", public.summary))
-            return RecipeSource(key, note.drink, f"내 시음 기록 + {public.kind}", public.url, "\n".join(lines))
-        return RecipeSource(key, note.drink, "내 시음 기록", "", "\n".join(lines))
+            return RecipeSource(self.local_key, note.drink, f"내 시음 기록 + {public.kind}", public.url, "\n".join(lines))
+        return RecipeSource(self.local_key, note.drink, "내 시음 기록", "", "\n".join(lines))
 
 
 def read_journal(path: Path):
@@ -83,7 +126,7 @@ def history(book, *, note_id=None, skipped_files=None):
     def identity(note):
         return note.tasted_on, name_key(note.drink), " ".join(note.body.split()), note.edition, note.conditions
     seen = {identity(r.note) for r in records}
-    for path in book.recommendation_files():
+    for position, path in enumerate(book.recommendation_files(), 1):
         source = path.name
         if path.suffix.lower() == ".txt" and not re.search(r"_\d{6}_\d{6}(?:\.txt의 사본)?$", path.stem):
             source += " (파일명에 날짜가 없어 기본일 적용)"
@@ -92,7 +135,7 @@ def history(book, *, note_id=None, skipped_files=None):
         except (OSError, ValueError):
             if skipped_files is None:
                 raise
-            skipped_files.append(path.name)
+            skipped_files.append(position)
             continue
         for note in notes:
             fingerprint = identity(note)
@@ -193,7 +236,7 @@ def signed_passages(body):
             previous = start if not re.search(r"\n\s*\n", body[start:end]) else None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class Reason:
     tasting: Tasting
     term: str
@@ -202,25 +245,33 @@ class Reason:
     bottle_rating: bool = False
 
 
-@dataclass
+@dataclass(repr=False)
 class Suggestion:
+    """Private comparison view, built only when the local user requests sources."""
     product: Product
     reasons: list[Reason]
-    release_count: int = 0
-    ungrouped_count: int = 0
-    context: list = field(default_factory=list)
+    context: list
+    summary: Recommendation
+
+    @property
+    def release_count(self):
+        return self.summary.release_count
+
+    @property
+    def ungrouped_count(self):
+        return self.summary.ungrouped_count
 
     def matching_terms(self):
-        return tuple(dict.fromkeys(r.term for r in self.reasons if r.positive))
+        return self.summary.matching_terms()
+
+    def preference_label(self):
+        return self.summary.preference_label()
 
     def evidence_text(self):
         grouped = defaultdict(list)
         for reason in self.reasons:
             grouped[id(reason.tasting)].append(reason)
-        lines = [f"선호 계산에 쓴 시음 {len(grouped)}회 · 확인한 출시판 {self.release_count}개 · "
-                 f"판을 묶지 않은 시음 {self.ungrouped_count}회"]
-        if len(grouped) > self.release_count + self.ungrouped_count:
-            lines.append("같은 제품·출시판의 재시음은 평가를 평균해 한 번 반영했습니다.")
+        lines = [self.summary.evidence_text()]
         for reasons in grouped.values():
             record = reasons[0].tasting
             note = record.note
@@ -249,28 +300,7 @@ def _release_group(record, sources):
     return None
 
 
-def _score(reasons, groups):
-    # One net vote per tasting, then one mean per identifiable release.
-    votes = defaultdict(set)
-    for reason in reasons:
-        votes[id(reason.tasting)].add(1 if reason.positive else -1)
-    releases = defaultdict(list)
-    singles = []
-    for record_id, signs in votes.items():
-        group = groups[record_id]
-        if group is None:
-            singles.append(sum(signs))
-        else:
-            releases[group].append(sum(signs))
-    total = sum(singles) + sum(Fraction(sum(v), len(v)) for v in releases.values())
-    return total, len(releases), len(singles)
-
-
-def discover(products, records, *, catalog=None):
-    products = tuple(products)
-    records = tuple(records)
-    sources = {p.key: p for p in (catalog if catalog is not None else products)}
-    groups = {id(r): _release_group(r, sources) for r in records}
+def _untried(products, records):
     seen_keys = {record.key for record in records if record.key}
     seen_names = set()
     for record in records:
@@ -283,38 +313,117 @@ def discover(products, records, *, catalog=None):
         basic_name = re.sub(r"\s*[(\[]?\s*(?:(?:빈티지\s*)?(?:19|20)\d{2}(?:년(?:판)?)?|(?:배치|batch|캐스크|cask)\s*#?\s*[\d/]+)\s*[)\]]?$",
                             "", note.drink, flags=re.I)
         seen_names.add(name_key(basic_name))
-    candidates = [p for p in products if p.key not in seen_keys
-                  and not any(name_key(n) in seen_names for n in (p.name, p.korean_name, *p.aliases))]
+    return [p for p in products if p.key not in seen_keys
+            and not any(name_key(n) in seen_names for n in (p.name, p.korean_name, *p.aliases))]
+
+
+def _analyze(products, records, catalog, *, evidence_for=()):
+    """Translate private data to catalog vocabulary before calling the pure scorer."""
+    sources = {p.key: p for p in (catalog if catalog is not None else products)}
+    candidates = _untried(products, records)
     pattern = _flavor_pattern(candidates)
-    signals = []
-    context = []
+    tags = {p.key: frozenset(flavor_key(t) for t in p.flavor_tags) for p in candidates}
+    vocabulary = set().union(*tags.values())
+    requested = set().union(*(tags[k] for k in evidence_for if k in tags))
+    signals, reasons, context = [], [], []
+    samples, releases, groups = {}, {}, {}
     for record in records:
+        sample = samples.get(id(record), len(samples))
+        before = len(signals)
         explicit = defaultdict(list)
         for feedback in record.feedback:
-            explicit[flavor_key(feedback[0])].append(feedback)
+            key = flavor_key(feedback[0])
+            if key in vocabulary:
+                explicit[key].append(feedback)
         for key, entries in explicit.items():
             perceived = tasting_response(row[1] for row in entries)
             preference = tasting_response(row[2] for row in entries)
             if perceived in ("느꼈음", "미평가") and preference in ("좋았음", "아쉬웠음"):
-                signals.append((key, Reason(record, entries[0][0], f"향미 피드백 · {perceived} · {preference}\n{record.note.body}",
-                                            preference == "좋았음")))
-            else:
+                positive = preference == "좋았음"
+                signals.append(Signal(sample, key, positive))
+                if key in requested:
+                    passage = f"향미 피드백 · {perceived} · {preference}\n{record.note.body}"
+                    reasons.append((key, Reason(record, entries[0][0], passage, positive)))
+            elif key in requested:
                 context.append((key, (record.note, entries[0][0], perceived, preference)))
         if pattern:
             for positive, passage, bottle_rating in signed_passages(record.note.body):
                 terms = dict.fromkeys(flavor_key(m[0]) for m in pattern.finditer(catalog_key(passage)))
                 for key in terms:
-                    if key not in explicit:
-                        signals.append((key, Reason(record, key, passage, positive, bottle_rating)))
-    ranked = []
-    for product in candidates:
-        tags = {flavor_key(t) for t in product.flavor_tags}
-        reasons = [r for k, r in signals if k in tags]
-        score, releases, singles = _score(reasons, groups)
-        if score > 0:
-            extras = [row for k, row in context if k in tags]
-            ranked.append((score, Suggestion(product, reasons, releases, singles, extras)))
-    return [suggestion for _, suggestion in sorted(ranked, key=lambda item: -item[0])]
+                    if key in vocabulary and key not in explicit:
+                        signals.append(Signal(sample, key, positive, bottle_rating))
+                        if key in requested:
+                            reasons.append((key, Reason(record, key, passage, positive, bottle_rating)))
+        if len(signals) > before and sample not in groups:
+            samples[id(record)] = sample
+            release = _release_group(record, sources)
+            groups[sample] = releases.setdefault(release, len(releases)) if release else None
+    ranked = rank(tags, tuple(signals), groups)
+    details = {}
+    for row in ranked:
+        if row.product_key in evidence_for:
+            keys = tags[row.product_key]
+            details[row.product_key] = ([r for k, r in reasons if k in keys],
+                                        [item for k, item in context if k in keys])
+    return ranked, details
+
+
+def discover(products, records, *, catalog=None):
+    """Full local evidence for callers already holding raw records, including offline experiments."""
+    products = tuple(products)
+    by_key = {p.key: p for p in products}
+    ranked, details = _analyze(products, tuple(records), catalog, evidence_for=by_key)
+    return [Suggestion(by_key[r.product_key], *details[r.product_key], r) for r in ranked]
+
+
+class PrivateTastingStore:
+    """Read the current PC's notebook and journals. Never cache source text on search results."""
+    __slots__ = ("_book",)
+
+    def __init__(self, book):
+        self._book = book
+
+    def _records(self, *, note_id=None, skipped_files=None):
+        try:
+            return history(self._book, note_id=note_id, skipped_files=skipped_files)
+        except (OSError, ValueError, sqlite3.Error):
+            raise ValueError("시음 기록이나 연결 파일을 읽지 못했습니다. 추천용 기록 파일을 확인해 주세요.") from None
+
+    def recipe_references(self, products, request, *, note_id=None, skipped_files=None):
+        catalog = {p.key: p for p in products}
+        vocabulary = _requested_flavors(catalog.values(), request)
+        records = self._records(note_id=note_id, skipped_files=skipped_files)
+        return [r.recipe_reference(vocabulary, catalog.get(r.key)) for r in records]
+
+    def preferences(self, products):
+        rows = self._book.flavor_summary(include_evidence=False)
+        return tuple(catalog_profiles(products, rows))
+
+    def local_preferences(self, matches):
+        """Resolve the selected catalog terms only when the user opens their sources."""
+        wanted = {" ".join(catalog_key(row.descriptor).split()) for row in matches}
+        if not wanted:
+            return ()
+
+        def selected(term):
+            return " ".join(catalog_key(term).split()) in wanted
+
+        rows = self._book.flavor_summary(descriptor_filter=selected)
+        return tuple(row for row in rows if selected(row.descriptor))
+
+    def recommend(self, products, *, catalog=None):
+        records = self._records()
+        ranked, _ = _analyze(tuple(products), records, catalog)
+        return bool(records), ranked
+
+    def local_evidence(self, summary, product, pool, *, catalog=None):
+        """Explicit local read. Refuse evidence for a stale rank or a different selection."""
+        if summary.product_key != product.key:
+            raise ValueError("추천한 제품을 다시 선택해 주세요.")
+        ranked, details = _analyze(tuple(pool), self._records(), catalog, evidence_for=(product.key,))
+        if summary not in ranked:
+            raise ValueError("시음 근거가 바뀌었습니다. ‘다시 추천해줘’로 목록을 갱신해 주세요.")
+        return Suggestion(product, *details[product.key], summary)
 
 
 DISCOVERY = re.compile(r"(?:(?:아직\s*)?안\s*(?:마셔\s*본|마신|먹어\s*본|먹은)|"
@@ -342,13 +451,31 @@ def _read_won(amount, shared_unit="원"):
     return int(total)
 
 
-def budget_query(text):
-    """Return the remaining request and inclusive minimum/maximum in KRW."""
+_VOLUME = r"(?:m[lℓ]|밀리리터|밀리|미리|㎖|cc|리터|[lℓ])"
+UNIT_PRICE = re.compile(r"(?<!\d)(?<!\d[.,])100\s*(?:m[lℓ]|밀리리터|밀리|미리|㎖|cc)\s*(?:당|기준(?:으로)?)", re.I)
+_BOTTLE = re.compile(r"(?<!\d)(?<!\d[.,])(?:한|1)\s*병\s*(?:에|당|씩|짜리|기준(?:으로)?)?")
+_OTHER_UNIT = re.compile(rf"\d\s*{_VOLUME}|묶음|세트|팩|박스|상자|다스|"
+                         r"(?:\d+|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*(?:병|캔|잔|개|입)|[잔캔]당", re.I)
+
+
+def _budget_basis(text):
+    unit = UNIT_PRICE.search(text)
+    bottle = _BOTTLE.search(text) or "병당" in text
+    if unit and bottle:
+        raise ValueError("한 병 가격과 100mL당 가격 중 한 기준만 선택해 주세요.")
+    text = _BOTTLE.sub(" ", UNIT_PRICE.sub(" ", text)).strip()
+    if _OTHER_UNIT.search(text) and (unit or re.search(r"예산|가격|\d\s*[만천백십원]", text)):
+        raise ValueError("묶음이나 다른 규격의 예산은 지원하지 않습니다. 한 병 가격 또는 100mL당 가격을 알려 주세요.")
+    return text.replace("병당", " ").strip(), bool(unit)
+
+
+def _budget_clause(text, per_unit):
     ranges = list(re.finditer(_MONEY + r"\s*(?:~|～|부터|에서)\s*" + _MONEY + r"(?:\s*까지)?", text))
     span = next((r for r in ranges if re.search(r"[만천백십원]", r[1] + r[2])), None)
     singles = re.finditer(_MONEY + r"\s*(이하|이내|미만|이상|초과|대|까지)", text)
     single = next((r for r in singles if re.search(r"[만천백십원]", r[1])), None)
     budget = re.search(r"예산(?:은|이)?\s*" + _MONEY, text)
+    low_open = high_open = False
     if span:
         first, last = span.groups()
         units = re.findall(r"[만천백십원]", first + last)
@@ -364,11 +491,14 @@ def budget_query(text):
             last_unit = re.search(r"([만천백십])\s*원?\s*$", amount)
             if last_unit:
                 step = min(step, _WON_UNITS[last_unit[1]])
-            low, high = value, value + step - 1
+            low, high = value, value + step
+            high_open = True
         elif bound in ("이상", "초과"):
-            low = value + (bound == "초과")
+            low_open = bound == "초과"
+            low = value
         else:
-            high = value - (bound == "미만")
+            high_open = bound == "미만"
+            high = value
         match = single
     elif budget and re.search(r"[만천백십원]", budget[1]):
         low, high = 0, _read_won(budget[1])
@@ -380,18 +510,35 @@ def budget_query(text):
     if high is not None and low > high:
         raise ValueError("예산 범위의 시작 금액과 끝 금액을 확인해 주세요.")
     tail = re.sub(r"^(?:으로|로|인)(?=\s|$)", "", text[match.end():])
-    before = re.sub(r"(?:한|1)\s*병(?:에|당)?\s*$", "", text[:match.start()])
-    remaining = (before + " " + tail).strip()
-    return re.sub(r"예산(?:은|이|으로)?", "", remaining).strip(), (low, high)
+    remaining = re.sub(r"예산(?:은|이|으로)?", "", text[:match.start()] + " " + tail).strip()
+    if per_unit:
+        return remaining, UnitBudget(low, high, low_open, high_open)
+    return remaining, (low + low_open, None if high is None else high - high_open)
+
+
+def budget_query(text):
+    """Parse a single KRW condition, preserving the stated price basis."""
+    text, per_unit = _budget_basis(text)
+    return _budget_clause(text, per_unit)
 
 
 def combined_budget(text, prior=None):
     """Intersect consecutive limits before testing any single bottle offer."""
+    text, per_unit = _budget_basis(text)
     bounds = prior
+    parsed = False
     while True:
-        text, new = budget_query(text)
+        text, new = _budget_clause(text, per_unit)
         if new is None:
+            if per_unit and not parsed:
+                raise ValueError("100mL당 금액을 ‘100mL당 2천원 이하’처럼 적어 주세요.")
             return text, bounds
+        parsed = True
+        if bounds is not None and per_unit != isinstance(bounds, UnitBudget):
+            raise ValueError("한 병 예산과 100mL당 예산을 합칠 수 없습니다. 같은 기준을 쓰거나 예산을 해제해 주세요.")
+        if per_unit:
+            bounds = (bounds or UnitBudget()).intersect(new)
+            continue
         low, high = new
         if bounds is not None:
             low = max(low, bounds[0])
@@ -402,6 +549,13 @@ def combined_budget(text, prior=None):
 
 
 def budget_label(bounds):
+    if isinstance(bounds, UnitBudget):
+        parts = ["100mL당"]
+        if bounds.low or bounds.low_open or bounds.high is None:
+            parts.append(f"{bounds.low:,}원 " + ("초과" if bounds.low_open else "이상"))
+        if bounds.high is not None:
+            parts.append(f"{bounds.high:,}원 " + ("미만" if bounds.high_open else "이하"))
+        return " ".join(parts)
     low, high = bounds
     if high is None:
         return f"{low:,}원 이상"

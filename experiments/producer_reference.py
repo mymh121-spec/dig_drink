@@ -109,7 +109,7 @@ def run(use_fts):
         saved = book.create_recipe(ref, draft)
         latest = book.recipe_versions(saved.recipe_id)[0]
         assert latest.draft.goal == GOAL and latest.source_summary == ref.recipe_source.summary
-        assert "2026-07-01 · Batch No. 2" in latest.source_summary and "가상 재시음" in latest.source_summary
+        assert "2026-07-01 · Batch No. 2" in latest.source_summary and "가상 재시음" not in latest.source_summary
         assert "가상 대조용" not in latest.source_summary
         print("저장 후 다시 열기 · 2026-07-01 · Batch No. 2 · 목표와 기준 메모 일치")
 

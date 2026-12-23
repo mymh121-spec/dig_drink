@@ -71,7 +71,8 @@ def public_names(book, catalog, browser):
     book.save(note)
     view.submit_request("아직 안 마신 술 5만원 이하로 추천해줘")
     assert [p.key for p in view.matches] == [wine.key]
-    assert note.body in view.discoveries[wine.key].evidence_text()
+    assert note.body not in view.discoveries[wine.key].evidence_text()
+    assert note.body in view.selected_evidence().evidence_text()
     for store in ("키햐", "데일리샷"):
         browser.reset_mock()
         view.submit_request(f"{store}에서 검색해줘")

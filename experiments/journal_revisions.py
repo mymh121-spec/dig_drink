@@ -171,7 +171,7 @@ def check_review(folder):
     with TestCase().assertRaisesRegex(ValueError, "다시 확인"):
         confirm(book, pending, ident)
     source.write_text(revised, encoding="utf-8")
-    Notebook(book.path).save(replace(original.note, conditions="식후"), ident)
+    Notebook(book.path).save(replace(history(book, note_id=ident)[0].note, conditions="식후"), ident)
     with TestCase().assertRaisesRegex(ValueError, "다시 확인"):
         confirm(book, pending, ident)
     updated, = review(book, source)
@@ -188,7 +188,7 @@ def check_review(folder):
     assert links == reopened.interest_tastings(interest) == [
         (ident, replace(updated.incoming, edition="배치 A", conditions="식후"))]
     snapshot, = reopened.recipe_versions(recipe.recipe_id)
-    assert snapshot == recipe and POSITIVE in snapshot.source_summary and "식전" in snapshot.source_summary
+    assert snapshot == recipe and POSITIVE not in snapshot.source_summary and "식전" not in snapshot.source_summary
 
     # A second observation on the same date must still be possible, even with the same heading.
     second = TITLE + "두 번째 잔에서도 복숭아 향이 좋았다."

@@ -65,7 +65,7 @@ def recommendation_sections(suggestion, *, include_other_editions=False):
     edition = product.price.edition if product.price else ""
     terms = suggestion.matching_terms()
     personal = [suggestion.evidence_text()]
-    producer = [product.korean_name, "선호와 일치 · " + ", ".join(terms),
+    producer = [product.korean_name, suggestion.preference_label(),
                 f"{product.producer} · 제품 전체 설명", product.evidence,
                 "생산자 향미 · " + ", ".join(product.flavor_tags),
                 f"자료 확인 {product.checked_on}", product.url]
@@ -73,7 +73,7 @@ def recommendation_sections(suggestion, *, include_other_editions=False):
     other = dict.fromkeys(term for reason in suggestion.reasons for term, _, _ in reason.tasting.feedback
                           if flavor_key(term) not in tags)
     if other:
-        producer.append("내가 기록한 향미 중 생산자 자료 미확인 · " + ", ".join(other))
+        personal.append("내가 기록한 향미 중 생산자 자료 미확인 · " + ", ".join(other))
     reviews = ["후보 가격에 표시된 출시판 · " + (edition or "미확인")]
     hidden = 0
     for review in product.reviews:

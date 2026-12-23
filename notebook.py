@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from catalog import Product
-    from discovery import Tasting
+    from discovery import RecipeReference, Tasting
 
 
 HEADING = re.compile(r"^##[ \t]+(.+)$", re.MULTILINE)
@@ -27,7 +27,7 @@ PERCEPTION = ("미평가", "느꼈음", "못 느꼈음", "잘 모르겠음")
 PREFERENCE = ("미평가", "좋았음", "중립", "아쉬웠음")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class Note:
     tasted_on: str
     drink: str
@@ -130,7 +130,7 @@ def _require_interest(db: sqlite3.Connection, interest_id: int) -> None:
         raise ValueError("관심 목록에서 제품을 찾을 수 없습니다.")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class Observation:
     descriptor: str
     perceived: str = "미평가"
@@ -156,14 +156,14 @@ class Observation:
                 raise ValueError("출처 주소는 http 또는 https로 시작하는 웹 주소를 입력해 주세요.")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class TastingEvidence:
     note_id: int
     note: Note
     observations: tuple[Observation, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class FlavorSummary:
     descriptor: str
     tastings: tuple[TastingEvidence, ...]
@@ -471,7 +471,7 @@ class Notebook:
                 query += "WHERE n.id=? "
             return db.execute(query + "ORDER BY n.id, o.id", () if note_id is None else (note_id,)).fetchall()
 
-    def create_recipe(self, product: "Product | Tasting", draft: RecipeDraft) -> RecipeVersion:
+    def create_recipe(self, product: "Product | Tasting | RecipeReference", draft: RecipeDraft) -> RecipeVersion:
         draft.validate()
         source = product.recipe_source
         with closing(sqlite3.connect(self.path)) as db, db:
@@ -777,20 +777,27 @@ class Notebook:
                 raise ValueError("이 시음 기록에 해당하는 향미 피드백을 찾을 수 없습니다.")
             return observation_id
 
-    def flavor_summary(self) -> list[FlavorSummary]:
+    def flavor_summary(self, *, include_evidence=True, descriptor_filter=None) -> list[FlavorSummary]:
+        """Only the local evidence viewer needs the note and observation source fields."""
         notes: dict[int, Note] = {}
         by_flavor: dict[str, dict[int, list[Observation]]] = defaultdict(dict)
+        columns = "n.id, o.descriptor, o.perceived, o.preference"
+        if include_evidence:
+            columns += ", n.tasted_on, n.drink, n.body, n.edition, n.conditions, o.source_text, o.source_url"
         with closing(sqlite3.connect(self.path)) as db:
+            where = ""
+            if descriptor_filter is not None:
+                db.create_function("wanted_term", 1, descriptor_filter)
+                where = "WHERE wanted_term(o.descriptor) "
             rows = db.execute(
-                "SELECT n.id, n.tasted_on, n.drink, n.body, n.edition, n.conditions, "
-                "o.descriptor, o.perceived, o.preference, o.source_text, o.source_url "
-                "FROM observations o JOIN notes n ON n.id = o.note_id "
+                f"SELECT {columns} "
+                f"FROM observations o JOIN notes n ON n.id = o.note_id {where}"
                 "ORDER BY n.tasted_on DESC, n.id DESC, o.id"
             )
-            for note_id, tasted_on, drink, body, edition, conditions, *feedback in rows:
-                if note_id not in notes:
-                    notes[note_id] = Note(tasted_on, drink, body, edition, conditions)
-                observation = Observation(*feedback)
+            for note_id, descriptor, perceived, preference, *detail in rows:
+                if include_evidence and note_id not in notes:
+                    notes[note_id] = Note(*detail[:5])
+                observation = Observation(descriptor, perceived, preference, *detail[5:])
                 by_note = by_flavor[label_key(observation.descriptor)]
                 by_note.setdefault(note_id, []).append(observation)
 
@@ -799,16 +806,16 @@ class Notebook:
             tastings = tuple(
                 TastingEvidence(note_id, notes[note_id], tuple(observations))
                 for note_id, observations in by_note.items()
-            )
+            ) if include_evidence else ()
             perceived = Counter()
             preference = Counter()
-            for tasting in tastings:
-                response = FlavorResponse.from_observations(tasting.observations)
+            for observations in by_note.values():
+                response = FlavorResponse.from_observations(observations)
                 perceived[response.perceived] += 1
                 preference[response.preference] += 1
-            descriptor = tastings[0].observations[0].descriptor.strip()
+            descriptor = next(iter(by_note.values()))[0].descriptor.strip()
             summaries.append(FlavorSummary(descriptor, tastings, dict(perceived), dict(preference)))
-        return sorted(summaries, key=lambda item: (-len(item.tastings), label_key(item.descriptor)))
+        return sorted(summaries, key=lambda item: (-sum(item.perceived_counts.values()), label_key(item.descriptor)))
 
     def import_markdown(self, markdown: str) -> tuple[int, int]:
         notes = notes_from_markdown(markdown)

@@ -7,7 +7,7 @@ from contextlib import closing
 from dataclasses import dataclass, field
 
 from catalog import load_catalog
-from discovery import DISCOVERY, combined_budget, flavor_key
+from discovery import DISCOVERY, budget_label, combined_budget, flavor_key
 from drink_request import preference_query, recommend
 
 
@@ -20,6 +20,14 @@ class Settings:
 
 class SearchError(ValueError):
     """A user-facing message, never a gateway response or request body."""
+
+
+def private_input(text):
+    """Block local commands and paths both before prefilling the UI and before networking."""
+    return bool(re.search(
+        r"[\x00-\x1f]|마셔\s*보니|내\s*(?:시음\s*)?기록에서|기록\s*\d+\s*번|"
+        r"시음\s*(?:원문|메모|조건)|향미\s*피드백|[a-z]:[\\/]|\\\\|(?:https?|file)://|@|"
+        r"\.(?:txt|md|sqlite3?|db)(?:\b|$)", text, re.I))
 
 
 def _complete(settings, phrase, vocabulary):
@@ -86,7 +94,7 @@ def suggest_query(text, settings):
         raise SearchError("이 PC의 FreeLLMAPI 연결 방식과 본인 통합 키를 확인하세요.")
     if not re.fullmatch(r"[a-zA-Z0-9._:/@+-]{1,160}", settings.model):
         raise SearchError("모델 ID 또는 auto를 입력하세요.")
-    if not text.strip() or len(text) > 500 or re.search(r"[\x00-\x1f]|마셔\s*보니|[A-Za-z]:[\\/]|https?://|@", text):
+    if not isinstance(text, str) or not text.strip() or len(text) > 500 or private_input(text):
         raise SearchError("개인 기록이나 주소를 제외한 검색 문장 한 줄만 입력하세요.")
     if settings.key in text or settings.key in settings.model:
         raise SearchError("통합 키는 키 입력란에만 넣어 주세요.")
@@ -106,8 +114,17 @@ def suggest_query(text, settings):
         "category": sorted({p.category for p in products}),
         "flavors": sorted({t for p in products for t in p.flavor_tags}),
     }
-    query = _conditions(_complete(settings, phrase.strip(), vocabulary), vocabulary)
-    if recommend(products, query).needs_clarification:
+    data = _complete(settings, phrase.strip(), vocabulary)
+    query = _conditions(data, vocabulary)
+    # The editable preview must mean the same thing as the validated fields.
+    excluded = set(map(flavor_key, data["exclude"]))
+    expected = tuple(p for p in products
+                     if (not data["country"] or p.country == data["country"])
+                     and (not data["category"] or p.category == data["category"])
+                     and all(term in p.flavor_tags for term in data["include"])
+                     and excluded.isdisjoint(map(flavor_key, p.flavor_tags)))
+    result = recommend(products, query + " 추천해줘")
+    if result.needs_clarification or result.products != expected:
         raise SearchError("제안한 조건을 로컬 검색에서 확인할 수 없습니다.")
     # Build a preview from whitelisted terms only. The model cannot trigger actions or set prices.
     scope = "그중에서 " if prefix else ""
@@ -116,6 +133,5 @@ def suggest_query(text, settings):
     elif preferred is not None:
         scope += "내 취향에 맞는 "
     if bounds:
-        low, high = bounds
-        scope += f"{low}원 이상 " if high is None else (f"{low}~{high}원 " if low else f"{high}원 이하 ")
+        scope += budget_label(bounds).replace(",", "") + " "
     return scope + query + " 추천해줘"

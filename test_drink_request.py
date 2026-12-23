@@ -61,6 +61,15 @@ class DrinkRequestTests(unittest.TestCase):
         self.assertEqual(recommend(self.catalog, "감귤과 솔향 나는 맥주").products, (self.pale,))
         self.assertEqual(recommend(self.catalog, "달달한 맥주 추천해줘").products, (self.other,))
 
+    def test_aroma_particle_does_not_consume_the_start_of_the_next_country(self):
+        products = load_catalog()
+        for term, origin in (("감귤", "미국 맥주"), ("복숭아", "이탈리아 와인"), ("citrus", "미국 맥주")):
+            expected = recommend(products, f"{origin} {term} 향").products
+            self.assertTrue(expected)
+            for query in (f"{term} 향 {origin}", f"{term}향{origin}", f"{term} 향이 나는 {origin}"):
+                with self.subTest(query=query):
+                    self.assertEqual(recommend(products, query).products, expected)
+
     def test_generic_unknown_no_match_and_unsupported_constraints_do_not_return_partial_results(self):
         self.assertEqual(recommend(self.catalog, "전체 목록 보여줘").products, tuple(self.catalog))
         for query in ("뭐가 좋을까", "추천해줘", "오렌지 향 폭발하는 미국 맥주", "프랑스 럼",

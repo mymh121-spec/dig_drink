@@ -1,4 +1,13 @@
 __pycache__/
 *.py[cod]
-*.sqlite3*
-시음기록.md
+*.sqlite*
+*.db
+*.db-*
+*.txt
+!requirements*.txt
+시음기록*.md
+술노트/
+private/
+.env
+.env.*
+!.env.example
