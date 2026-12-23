@@ -10,13 +10,17 @@ from decimal import Decimal
 from pathlib import Path
 
 from catalog import Product, UnitBudget, catalog_key, catalog_profiles, price_edition_key
-from notebook import Note, RecipeSource, import_key_for, notes_from_markdown, tasting_response
+from lab_data import LabSample
+from notebook import Note, RecipeSource, import_key_for, label_key, notes_from_markdown, tasting_response
+from product_data import matching_release, product_facts
+from sensory import extract_sensory, requested_terms
 from taste_profile import Recommendation, Signal, rank
 
 
 def _requested_flavors(products, request):
     """Limit custom names to flavor terms that also occur in the user's request."""
     terms = {tag for p in products for tag in p.flavor_tags if tag in request}
+    terms.update(requested_terms(request))
     for match in re.finditer(r"(?<![가-힣])([가-힣]{1,10})(\s*)(향|맛)(?=[은는이가을를과와도\s,.]|$)", request):
         terms.add(match[0])
         if match[2]:
@@ -43,8 +47,14 @@ class Tasting:
             fields = (import_key_for(note), note.edition, note.conditions)
             key = "journal:" + hashlib.sha256("\0".join(fields).encode("utf-8")).hexdigest()
             source = "연결한 기록 파일" + (" (기본일 적용)" if "기본일 적용" in self.source else "")
-        terms = [term for term, _, _ in self.feedback]
-        terms.extend(re.findall(r"(?<![가-힣])([가-힣]{1,10}(?:향|맛))(?=[은는이가을를과와도\s,.]|$)", note.body))
+        terms = []
+        if vocabulary:
+            terms.extend(item.term for item in extract_sensory(note.body, self.feedback)
+                         if item.perceived == "느꼈음")
+            # Preserve custom expressions without adding back a negated known descriptor.
+            custom = [term for term, perceived, _ in self.feedback if perceived == "느꼈음"]
+            custom.extend(re.findall(r"(?<![가-힣])([가-힣]{1,10}(?:향|맛))(?=[은는이가을를과와도\s,.]|$)", note.body))
+            terms.extend(term for term in custom if term in vocabulary and not requested_terms(term))
         tags = tuple(dict.fromkeys(term for term in terms if term in vocabulary))
         label = TastingLabel(note.drink, note.tasted_on, note.edition)
         return RecipeReference(label, self.note_id, source, key, tags, linked_product or self.linked_product)
@@ -63,6 +73,15 @@ class TastingLabel:
     drink: str
     tasted_on: str
     edition: str
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class LocalPreview:
+    """The label and note ID are only for selecting a sample in the local viewer."""
+    label: TastingLabel
+    note_id: int | None
+    sample: LabSample
+    references: tuple[tuple[str, str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -164,6 +183,7 @@ _CLAUSE_END = re.compile(r"(?P<contrast>반면|그런데|다만)|(?P<comma>[,，
                          r"(?:지만|는데|은데|인데|한데|으나|(?:았|었|였|했|됐|났|있|없|나|좋|싫|느껴지|강하|약하|진하)고)(?=[\s,，]|$)|"
                          r"[\n;!。?]+|\.(?!\d)")
 _SCORE = re.compile(r"(?<![\d./])([0-4](?:\.\d)?|5(?:\.0)?)\s*/\s*5(?![\d./])")
+_ATTRIBUTE_SCORE = re.compile(r"(?:강도|선호도?)\s*(?:는|가)?\s*[:=]?\s*$")
 _STANDALONE = re.compile(r"(?:재구매\s*의사(?:\s*있\S*)?|맛있\S*|좋았\S*|[0-5](?:\.\d)?\s*/\s*5)[\s\d./]*")
 
 
@@ -214,7 +234,9 @@ def signed_passages(body):
             other_speaker = not body[start:end].rstrip(" \t").endswith((".", "!", "?", "。", "\n", ";"))
             previous = None
             continue
-        rating = _SCORE.search(clause.rstrip(".!?。"))
+        # A high bitterness intensity is not a high bottle rating.
+        rating = next((m for m in _SCORE.finditer(clause.rstrip(".!?。"))
+                       if not _ATTRIBUTE_SCORE.search(clause, 0, m.start())), None)
         score = float(rating[1]) if rating else None
         negative = bool(_DISLIKE.search(clause)) or (score is not None and score <= 2)
         if "?" in clause or _NOT_PERCEIVED.search(clause) or re.search(r"싫지(?:는)?\s*않|싫어하지\s*않|나쁘지\s*않", clause):
@@ -394,6 +416,49 @@ class PrivateTastingStore:
         vocabulary = _requested_flavors(catalog.values(), request)
         records = self._records(note_id=note_id, skipped_files=skipped_files)
         return [r.recipe_reference(vocabulary, catalog.get(r.key)) for r in records]
+
+    def lab_previews(self, products, *, draft=None, skipped_files=None):
+        """Keep re-tastings separate. Group only explicitly labelled editions of the same drink."""
+        catalog = {p.key: p for p in products}
+        aliases = defaultdict(set)
+        for p in catalog.values():
+            for name in (p.name, p.korean_name, *p.aliases):
+                if name.strip():
+                    aliases[label_key(name)].add(p.key)
+        records = ([Tasting(draft, "")] if draft is not None
+                   else self._records(skipped_files=skipped_files))
+        groups, previews = {}, []
+        for record in records:
+            note = record.note
+            label = TastingLabel(note.drink, note.tasted_on, note.edition)
+            group = None
+            product = catalog.get(record.key)
+            edition = price_edition_key(product, note.edition)
+            # For longer labels like '시연 배치 A', retain the entire normalized
+            # label locally. A vintage, a cask or an unknown batch alone is insufficient.
+            batch = any(kind == "batch" or (kind == "label" and re.search(
+                r"(?<!\w)(?:배치|batch)\s*(?:(?:no\.?|번호)\s*)?#?\s*(?:[a-z]|[a-z0-9-]*\d[a-z0-9-]*)(?!\w)",
+                value)) for kind, value in edition)
+            if (record.key or note.drink.strip()) and batch:
+                identity = ("key", record.key) if record.key else ("name", label_key(note.drink))
+                group = groups.setdefault((identity, edition), len(groups) + 1)
+            # A unique exact title may supply context for CSV. Never persist that guess
+            # as a notebook link or silently change the v1 contract for unlinked notes.
+            match = product
+            names = aliases.get(label_key(note.drink))
+            if not record.key and names and len(names) == 1:
+                match = catalog[next(iter(names))]
+            release = matching_release(match, note.edition)
+            refs = []
+            if match:
+                refs.append(("연결 제품" if product else "제품명 일치", match.checked_on, match.url))
+            if release:
+                refs.append(("출시판 자료", release.checked_on, release.url))
+            facts = product_facts(note, match, by_name=not product, release=release)
+            sample = LabSample(product.category if product else None, group, extract_sensory(note.body, record.feedback),
+                               facts)
+            previews.append(LocalPreview(label, record.note_id, sample, tuple(refs)))
+        return tuple(previews)
 
     def preferences(self, products):
         rows = self._book.flavor_summary(include_evidence=False)

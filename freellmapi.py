@@ -26,7 +26,8 @@ def private_input(text):
     """Block local commands and paths both before prefilling the UI and before networking."""
     return bool(re.search(
         r"[\x00-\x1f]|마셔\s*보니|내\s*(?:시음\s*)?기록에서|기록\s*\d+\s*번|"
-        r"시음\s*(?:원문|메모|조건)|향미\s*피드백|[a-z]:[\\/]|\\\\|(?:https?|file)://|@|"
+        r"시음\s*(?:원문|메모|조건|데이터|csv)|향미\s*피드백|dig_drink\.(?:sensory|analysis)|dig-drink-lab\.(?:json|csv)|"
+        r"[a-z]:[\\/]|\\\\|(?:https?|file)://|@|"
         r"\.(?:txt|md|sqlite3?|db)(?:\b|$)", text, re.I))
 
 

@@ -3,6 +3,8 @@ __pycache__/
 *.sqlite*
 *.db
 *.db-*
+*.dig-drink-lab.json
+*.dig-drink-lab.csv
 *.txt
 !requirements*.txt
 시음기록*.md

@@ -19,6 +19,7 @@ from discovery import (DISCOVERY, UNIT_PRICE, PrivateTastingStore, budget_label,
 from drink_request import (direct_request, exclusion_notice, named_choices, preference_query, recommend,
                            retailer_request, selection_index)
 from flavor_conditions_ui import render_tasting_evidence, show_flavor_conditions
+from lab_ui import LabDialog, extraction_request
 from note_search_ui import NoteSearchPager
 from public_review_ui import show_public_comparison, show_recommendation
 from price_comparison import PriceComparisonDialog, compare_prices, comparison_request, comparison_shops
@@ -312,7 +313,7 @@ class CatalogDialog(tk.Toplevel):
     tasting_draft: tuple[tk.StringVar, str] | None = None
 
     def __init__(self, root, products, favorites, notebook, *, initial_request=None, design_product=None,
-                 open_at=None, start_tasting=None, assistant=None):
+                 open_at=None, start_tasting=None, assistant=None, preview_tastings=None):
         super().__init__(root)
         self.title("국내외 술 탐색")
         self.transient(root)
@@ -323,6 +324,7 @@ class CatalogDialog(tk.Toplevel):
         self.design_product = design_product
         self.open_at = open_at
         self.start_tasting = start_tasting
+        self.preview_tastings = preview_tastings
         self.notebook = notebook
         self.conversational = initial_request is not None
         self.release_matches = {}
@@ -536,6 +538,9 @@ class CatalogDialog(tk.Toplevel):
             return
         if source.get().strip() == text:
             source.set("")
+        if extraction_request(text) and self.preview_tastings:
+            self.preview_tastings(prefer_csv="csv" in text.casefold())
+            return
         if command in ("추천근거비교", "추천근거비교해줘", "공개시음평과비교해줘", "왜이술이야"):
             self.open_card()
             return
@@ -1485,7 +1490,10 @@ class App:
             ttk.Entry(editor, textvariable=self.fields[name]).grid(
                 row=2 * row, column=0, columnspan=2, sticky="ew", pady=(2, 5)
             )
-        ttk.Label(editor, text="시음 메모").grid(row=9, column=0, sticky="w")
+        memo_header = ttk.Frame(editor)
+        memo_header.grid(row=9, column=0, columnspan=2, sticky="ew")
+        ttk.Label(memo_header, text="시음 메모").pack(side="left")
+        ttk.Button(memo_header, text="시음 데이터 추출", command=self.preview_tastings).pack(side="right")
         self.body = tk.Text(editor, height=6, wrap="word", undo=True, font=("맑은 고딕", 10))
         body_scroll = ttk.Scrollbar(editor, orient="vertical", command=self.body.yview)
         self.body.configure(yscrollcommand=body_scroll.set)
@@ -1726,11 +1734,31 @@ class App:
         ttk.Button(actions, text="선택한 파일 연결 해제", command=unlink).pack(side="left")
         ttk.Button(actions, text="저장", command=save).pack(side="right")
 
+    def preview_tastings(self, *, prefer_csv=False):
+        note = self.form_note()
+        draft = note if note != self.open_note and note.body else None
+        skipped = []
+        try:
+            rows = PrivateTastingStore(self.notebook).lab_previews(
+                load_catalog(), draft=draft, skipped_files=skipped)
+        except (ValueError, OSError, sqlite3.Error):
+            self.status.set("시음 기록이나 제품 자료를 읽을 수 없습니다.")
+            return
+        if not rows:
+            self.status.set("읽을 수 있는 시음이 없습니다. 시음 메모를 적거나 추천용 기록 파일을 확인해 주세요.")
+            return
+        return LabDialog(self.root, rows, self.notebook.path.parent / "lab", current=self.open_id,
+                         draft=draft is not None, demo=self.demo, skipped=len(skipped), prefer_csv=prefer_csv)
+
     def ask_for_drink(self, event=None):
         text = self.request_text.get().strip()
         if not text:
             if self.request_window is not None and self.request_window.winfo_exists():
                 self.request_window.submit_request("", source=self.request_text)
+            return "break"
+        if extraction_request(text):
+            self.preview_tastings(prefer_csv="csv" in text.casefold())
+            self.request_text.set("")
             return "break"
         design_note = re.fullmatch(r"이\s*(?:시음\s*)?기록(?:으로|을\s*기준으로)\s*레시피(?:를)?"
                                    r"(?:\s*(?:만들어|구상해)\s*(?:줘요?|주세요)?)?\s*[,，]?\s*(.*)", text)
@@ -1753,7 +1781,8 @@ class App:
                 return "break"
             self.request_window = CatalogDialog(self.root, products, (), self.notebook, initial_request="",
                                                 design_product=self.design_from_product, open_at=self.show_at_data,
-                                                start_tasting=self.start_product_tasting, assistant=self.assistant)
+                                                start_tasting=self.start_product_tasting, assistant=self.assistant,
+                                                preview_tastings=self.preview_tastings)
         self.request_window.submit_request(text, source=self.request_text)
         if self.request_window.state() != "withdrawn":
             self.request_window.lift()
