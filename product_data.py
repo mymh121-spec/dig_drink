@@ -96,6 +96,13 @@ _MAT = re.compile(r"(?<!\w)(" + _pattern(_MATERIAL) + r")(?=과|와|을|를|로|
 _MADE_FROM = re.compile(r"(?<!\w)(?:" + _pattern(_MATERIAL) + r")"
                         r"(?:(?:과|와|,|·)\s*(?:" + _pattern(_MATERIAL) + r"))*"
                         r"(?:으로|로|을|를)\s*(?:만들|만든|만들었|빚|사용|넣|증류|발효)")
+_OMITTED = re.compile(
+    r"(?<!\w)(?:" + _pattern(_MATERIAL) + r")"
+    r"(?:(?:과|와|·)\s*(?:" + _pattern(_MATERIAL) + r"))*"
+    r"(?:을|를|은|는|이|가|도)?\s*(?:"
+    r"(?:전혀\s*)?안\s*(?:넣|쓰|사용|첨가|들어가|들어갔|들어간)\w*|"
+    r"(?:넣|쓰|사용하|첨가하|넣으|들어가)(?:지|지는|진|지도)\s*(?:않|못)\w*|"
+    r"(?:빼고|없이|무첨가|미사용|제외))")
 _TYPE = re.compile(r"(?<!\w)(" + _pattern(_CATEGORY) + r")(?=입니다|이다|다|를|을|로|이|의|\W|$)")
 _ORIGIN = re.compile(r"(?<!\w)(" + _pattern(_COUNTRY) + r")(?=산|\W|$)")
 _ABV = re.compile(r"(?:도수|알코올(?:\s*도수)?|알콜|abv|alc\.?)\s*(?:는|가|를|이|[:=])?\s*"
@@ -112,7 +119,7 @@ _SPEC = re.compile(r"^(?:주종|원산지|생산국|제조국|알코올(?=\s*(?:
                    r"ingredients?|country|category|abv|alc|캐스크|cask|빈티지|vintage)\s*(?:[:=]|\s)")
 _TASTING_MARKER = re.compile(
     r"(?:^|[,|/]\s*)(?:(?:향|맛|여운|질감|nose|palate|finish)(?:\s*:|[은는]\s)"
-    r"|(?=(?:입안|목이|혀가|맵|매운맛|매워|매웠|화끈|알싸|따끔|얼얼|알(?:코올|콜)\s*(?:자극|감)"
+    r"|(?=(?:입안|목이|목은|혀가|맵|매운맛|매워|매웠|화끈|알싸|따끔|따갑|칼칼|얼얼|알(?:코올|콜)\s*(?:자극|감)"
     r"|(?:후추|향신료|계피|생강|고추|정향|화자오|산초)\s*(?:향|냄새|맛))))")
 _SPLIT = re.compile(r"[\n;。!]+|\.(?!\d)")
 
@@ -130,7 +137,7 @@ def sensory_text(text):
         if _CASK.search(part):
             part = _CASK.sub(" ", part)
             part = re.sub(r"(?:에서|로|으로)?\s*(?:피니[시쉬]|finish)(?:한|했\w*|함|ed|\s*$)", " ", part)
-        part = _MADE_FROM.sub(" ", _INGREDIENT.sub(" ", part))
+        part = _MADE_FROM.sub(" ", _INGREDIENT.sub(" ", _OMITTED.sub(" ", part)))
         if _STRENGTH.search(part) or "위스키" in part:
             part = _TYPE.sub(" ", part)
         result.append(part)
@@ -149,6 +156,8 @@ def _read_specs(text, source, add):
     public = source in _SOURCES[:3]
     label = source == "제품 표기"
     for part in _SPLIT.split(label_key(text)):
+        if not public:
+            part = _OMITTED.sub(" ", part)
         if not part.strip() or (not public and _SKIP.search(part)):
             continue
         uncertain = bool(_UNCERTAIN.search(part))

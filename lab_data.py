@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile
 
 from notebook import PERCEPTION, PREFERENCE
 from product_data import FIELDS, REVIEW, ProductFact
-from sensory import IRRITANTS, TERMS, Sensation
+from sensory import TERMS, Sensation
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,9 +66,8 @@ def _numbered(samples):
 
 def _sensory_item(row):
     item = _observation(row)
-    # JSON v1 has no quality column. Do not carry a disputed irritation into
-    # the cause analysis as an unqualified detection. CSV retains both fields.
-    if row.term in IRRITANTS and row.quality in ("상충", "확인 필요") and row.perceived == "느꼈음":
+    # JSON v1 has no quality column. Preserve review flags across all sensory axes.
+    if row.quality in ("상충", "확인 필요") and row.perceived == "느꼈음":
         item["perceived"] = "응답 혼재" if row.quality == "상충" else "잘 모르겠음"
     return item
 
