@@ -7,7 +7,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence
 from contextlib import closing
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -80,6 +80,18 @@ class RecipeSource(NamedTuple):
     kind: str
     url: str
     summary: str
+
+
+def calculation_source(reference):
+    """Only the public formula behind a recipe, never a tasting or the editor's text."""
+    product = getattr(reference, "linked_product", reference)
+    if not product or not (product.fruit_infusion or product.hop_schedule):
+        return None
+    return json.dumps({
+        "key": product.key,
+        "infusion": asdict(product.fruit_infusion) if product.fruit_infusion else None,
+        "hops": asdict(product.hop_schedule) if product.hop_schedule else None,
+    }, ensure_ascii=False, sort_keys=True)
 
 
 @dataclass(frozen=True)
@@ -348,6 +360,11 @@ def _install_price_observations(db):
                         for key, ml, day, krw, shop, url, available in rows))
 
 
+def tasting_revision(note, product_key, feedback):
+    data = json.dumps([asdict(note), product_key, list(feedback)], ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
 class Notebook:
     def __init__(self, path: Path):
         self.path = path
@@ -377,6 +394,10 @@ class Notebook:
                 )
             """)
             db.execute("CREATE INDEX IF NOT EXISTS observations_by_note ON observations(note_id)")
+            db.execute("""CREATE TABLE IF NOT EXISTS tasting_decisions (
+                note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+                revision TEXT NOT NULL, term TEXT NOT NULL, decision TEXT NOT NULL,
+                PRIMARY KEY(note_id, term))""")
             db.execute("""
                 CREATE TABLE IF NOT EXISTS interests (
                     id INTEGER PRIMARY KEY, product_key TEXT NOT NULL UNIQUE,
@@ -396,6 +417,11 @@ class Notebook:
                 CREATE TABLE IF NOT EXISTS recipes (
                     id INTEGER PRIMARY KEY, product_key TEXT NOT NULL, product_name TEXT NOT NULL,
                     source_kind TEXT NOT NULL, source_url TEXT NOT NULL, source_summary TEXT NOT NULL
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS recipe_calculations (
+                    recipe_id INTEGER PRIMARY KEY REFERENCES recipes(id), source TEXT NOT NULL
                 )
             """)
             db.execute("""
@@ -490,6 +516,37 @@ class Notebook:
             db.executemany("INSERT OR IGNORE INTO recommendation_files VALUES (?)",
                            [(str(path.resolve()),) for path in paths])
 
+    def tasting_decisions(self, note_id=None):
+        with closing(sqlite3.connect(self.path)) as db:
+            query = "SELECT note_id, revision, term, decision FROM tasting_decisions"
+            if note_id is None:
+                return db.execute(query).fetchall()
+            return db.execute(query + " WHERE note_id=?", (note_id,)).fetchall()
+
+    def confirm_taste(self, record, term, reply):
+        """Store only a normalized local answer. A stale dialog cannot change newer evidence."""
+        from taste_reading import parse_reply
+
+        if record.note_id is None:
+            raise ValueError("연결 파일은 읽기 전용입니다. 앱에 가져온 뒤 정정해 주세요.")
+        answer = parse_reply(reply, term)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            state = self._edit_state(db, record.note_id)
+            revision = tasting_revision(state[1], state[3], [row[2:5] for row in state[-1]])
+            if revision != tasting_revision(record.note, record.key, record.feedback):
+                raise ValueError("시음이나 연결이 바뀌었습니다. 다시 열어 주세요.")
+            current = dict(db.execute("SELECT term,decision FROM tasting_decisions WHERE note_id=? AND revision=?",
+                                      (record.note_id, revision)))
+            if current != record.decisions:
+                raise ValueError("다른 창에서 정정했습니다. 다시 열어 주세요.")
+            if answer == "초기화":
+                db.execute("DELETE FROM tasting_decisions WHERE note_id=? AND term=?", (record.note_id, term))
+            else:
+                db.execute("INSERT OR REPLACE INTO tasting_decisions VALUES (?,?,?,?)",
+                           (record.note_id, revision, term, answer))
+        return answer
+
     def discovery_history(self, note_id=None):
         """One row per tasting and optional explicit assessment, without public reviews."""
         with closing(sqlite3.connect(self.path)) as db:
@@ -512,8 +569,17 @@ class Notebook:
                 "VALUES (?, ?, ?, ?, ?)", source,
             )
             item = RecipeVersion(inserted.lastrowid, 1, *source, draft)
+            calculation = calculation_source(product)
+            if calculation is not None:
+                db.execute("INSERT INTO recipe_calculations(recipe_id, source) VALUES (?, ?)",
+                           (item.recipe_id, calculation))
             _insert_recipe_version(db, item)
             return item
+
+    def recipe_calculation(self, recipe_id):
+        with closing(sqlite3.connect(self.path)) as db:
+            row = db.execute("SELECT source FROM recipe_calculations WHERE recipe_id=?", (recipe_id,)).fetchone()
+        return row[0] if row else None
 
     def revise_recipe(self, recipe_id: int, expected_version: int, draft: RecipeDraft) -> RecipeVersion:
         draft.validate()

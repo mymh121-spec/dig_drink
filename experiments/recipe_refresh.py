@@ -1,7 +1,7 @@
 """생산자 모드에서 기주 용량을 바꿀 때 자동 문구와 직접 적은 메모를 구분한다.
 
 python -m experiments.recipe_refresh [--tk] [--patch]
-임시 DB와 공개 카탈로그, 가상 시음만 쓴다. 앱에는 자동 재계산을 추가하지 않는다.
+임시 DB와 공개 카탈로그, 가상 시음으로 실제 편집창과 초기 실험을 비교한다.
 """
 
 import argparse
@@ -17,7 +17,7 @@ from unittest.mock import patch
 from catalog import load_catalog
 from discovery import RecipeReference, Tasting
 from notebook import Note, Notebook
-from producer import recipe_sketch, resolve_brief
+from producer import recipe_sketch, resize_recipe, resolve_brief
 
 
 OLD = "기주 500mL로 단맛을 줄여줘"
@@ -61,7 +61,8 @@ def preview(reference, origin, form):
 def save_as_editor(book, reference, draft, use_tk):
     if not use_tk:
         v1 = book.create_recipe(reference, draft)
-        book.revise_recipe(v1.recipe_id, v1.version, replace(draft, goal=NEW))
+        resized = resize_recipe(reference, draft.goal, replace(draft, goal=NEW))
+        book.revise_recipe(v1.recipe_id, v1.version, resized)
         return v1.recipe_id
 
     import tkinter as tk
@@ -79,6 +80,15 @@ def save_as_editor(book, reference, draft, use_tk):
             editor.save_button.invoke()
             editor.goal_var.set(NEW)
             editor.save_button.invoke()
+            confirms.assert_called_once()
+            assert editor.versions[0].version == 1 and editor.form_draft().plan == draft.plan
+            confirms.return_value = True
+            editor.resize_button.invoke()
+            assert editor.versions[0].version == 1 and "1000mL 기준" in editor.form_draft().plan
+            editor.save_button.invoke()
+            assert confirms.call_count == 2
+            confirms.reset_mock()
+            confirms.return_value = False
             errors.assert_not_called()
             confirms.assert_not_called()
             assert editor.versions[0].version == 2
@@ -93,64 +103,29 @@ def save_as_editor(book, reference, draft, use_tk):
         root.destroy()
 
 
-def preview_panel(editor, reference, origin):
-    """실험 창의 입력란만 변경한다. 저장은 기존 버전 저장 버튼을 사용한다."""
-    from tkinter import ttk
-
-    saved = editor.versions[0]
-    before = editor.form_draft()
-    after = preview(reference, origin, before)
-    assert after is not None and editor.version_index == 0
-    box = ttk.LabelFrame(editor, text="용량 변경 미리보기", padding=6)
-    box.pack(fill="x", before=editor.winfo_children()[0])
-    left = [before.title, *before.plan.splitlines()]
-    right = [after.title, *after.plan.splitlines()]
-    assert len(left) == len(right)
-    for col, name in enumerate(("현재", "변경 후")):
-        rows = [pair[col] for pair in zip(left, right) if pair[0] != pair[1]]
-        ttk.Label(box, text="\n".join([name, *rows]), wraplength=320).grid(row=0, column=col, sticky="nw")
-
-    def apply():
-        latest = editor.notebook.recipe_versions(saved.recipe_id)[0]
-        if (editor.version_index != 0 or editor.versions[0] != saved or latest != saved
-                or editor.form_draft() != before):
-            editor.status.set("초안이나 저장된 버전이 바뀌었습니다. 다시 확인해 주세요.")
-        else:
-            editor.title_var.set(after.title)
-            editor.plan.delete("1.0", "end")
-            editor.plan.insert("1.0", after.plan)
-            editor.status.set("입력란에 반영했습니다. 확인한 뒤 버전으로 저장하세요.")
-        box.destroy()
-
-    cancel = ttk.Button(box, text="취소", command=box.destroy)
-    accept = ttk.Button(box, text="초안에 반영", command=apply)
-    cancel.grid(row=1, column=0)
-    accept.grid(row=1, column=1)
-    return cancel, accept
-
-
 def check_editor(root, book, reference, draft):
     from recipe_ui import RecipeDialog
 
     saved = book.create_recipe(reference, draft)
-    origin = snapshot(reference, recipe_sketch(reference, OLD))
     editor = RecipeDialog(root, book, recipes=[saved])
     editor.withdraw()
     editor.goal_var.set(NEW)
     before = editor.form_draft()
-    cancel, _ = preview_panel(editor, reference, origin)
-    labels = [item.cget("text") for item in cancel.master.winfo_children() if item.winfo_class() == "TLabel"]
-    assert "500mL 기준" in labels[0] and "1000mL 기준" in labels[1]
-    assert all("색상표" not in label for label in labels)
-    cancel.invoke()
+    with patch("recipe_ui.messagebox.askyesno", return_value=False) as confirm:
+        editor.resize_button.invoke()
+        message = confirm.call_args.args[1]
+        assert "500mL 기준" in message and "1000mL 기준" in message and "색상표" not in message
     assert editor.form_draft() == before
-    _, accept = preview_panel(editor, reference, origin)
-    editor.plan.insert("end", "\n추가 메모")
-    edited = editor.form_draft()
-    accept.invoke()
-    assert "다시 확인" in editor.status.get() and editor.form_draft() == edited
-    _, accept = preview_panel(editor, reference, origin)
-    accept.invoke()
+
+    def edit(*args, **kwargs):
+        editor.plan.insert("end", "\n추가 메모")
+        return True
+
+    with patch("recipe_ui.messagebox.askyesno", side_effect=edit):
+        editor.resize_button.invoke()
+    assert "다시 확인" in editor.status.get() and editor.form_draft().plan == before.plan + "\n추가 메모"
+    with patch("recipe_ui.messagebox.askyesno", return_value=True):
+        editor.resize_button.invoke()
     fresh = recipe_sketch(reference, NEW)
     expected = replace(fresh, plan=fresh.plan + MEMO + "\n추가 메모")
     assert editor.form_draft() == expected
@@ -160,12 +135,17 @@ def check_editor(root, book, reference, draft):
     assert first == saved and second.draft == expected
     editor.goal_var.set(OLD)
     pending = editor.form_draft()
-    _, accept = preview_panel(editor, reference, snapshot(reference, fresh))
-    latest = Notebook(book.path).revise_recipe(saved.recipe_id, second.version, replace(expected, title="다른 창"))
-    accept.invoke()
+
+    def concurrent_save(*args, **kwargs):
+        Notebook(book.path).revise_recipe(saved.recipe_id, second.version, replace(expected, title="다른 창"))
+        return True
+
+    with patch("recipe_ui.messagebox.askyesno", side_effect=concurrent_save):
+        editor.resize_button.invoke()
     assert "다시 확인" in editor.status.get() and editor.form_draft() == pending
-    assert book.recipe_versions(saved.recipe_id) == [latest, second, first]
-    print("실험용 편집창 · 취소, 추가 메모, 명시적 저장, 다른 창에서 먼저 저장한 경우 확인")
+    latest, *history = book.recipe_versions(saved.recipe_id)
+    assert latest.draft.title == "다른 창" and history == [second, first]
+    print("편집창 · 취소, 추가 메모, 명시적 저장, 다른 창에서 먼저 저장한 경우 확인")
 
 
 def baseline(folder, reference, use_tk):
@@ -174,11 +154,11 @@ def baseline(folder, reference, use_tk):
     book = Notebook(folder / "editor.db")
     recipe_id = save_as_editor(book, reference, draft, use_tk)
     v2, v1 = Notebook(book.path).recipe_versions(recipe_id)
-    assert v1.draft == draft and v2.draft == replace(draft, goal=NEW)
-    assert "500mL" in v2.draft.title and "500mL 기준" in v2.draft.plan
     replacement = recipe_sketch(reference, v2.draft.goal)
+    assert v1.draft == draft and v2.draft == replace(replacement, plan=replacement.plan + MEMO)
+    assert "1L" in v2.draft.title and v2.draft.plan.count(MEMO) == 1
     assert "1000mL 기준" in replacement.plan and MEMO not in replacement.plan
-    print("Tk 저장" if use_tk else "DB 저장", "· 목표 1L, 제목·본문 500mL · 전체 재작성 시 직접 쓴 메모 누락")
+    print("Tk 저장" if use_tk else "DB 저장", "· 목표와 제목 1L, 본문 1000mL, 직접 쓴 메모 유지")
 
 
 def compare_rounding(product):
@@ -203,6 +183,7 @@ def compare_rounding(product):
     for before, after in permutations(sizes, 2):
         changed = replace(drafts[before], goal=drafts[after].goal, plan=drafts[before].plan + MEMO)
         assert preview(product, origins[before], changed) == replace(drafts[after], plan=drafts[after].plan + MEMO)
+        assert resize_recipe(product, drafts[before].goal, changed) == replace(drafts[after], plan=drafts[after].plan + MEMO)
         old = shown[before]
         rescaled = tuple(rounded(v * after / before) for v in old)
         via_float += tuple(Fraction(f"{float(v) * after / before:.4g}") for v in old) != shown[after]

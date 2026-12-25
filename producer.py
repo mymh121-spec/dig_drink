@@ -2,15 +2,21 @@
 
 import math
 import re
+from dataclasses import replace
 
 from catalog import catalog_key
 from discovery import PrivateTastingStore, RecipeReference, Tasting
-from notebook import RecipeDraft
+from notebook import RecipeDraft, calculation_source
 
 
 _UNIT = r"밀리리터|센티리터|리터|mL|cL|L"
 _AMOUNT = rf"[-+−]?(?:\d[\d.,~/–-]*|\.\d+)\s*(?:{_UNIT})"
 _BATCH_SIZE = re.compile(rf"(?:(?P<first>{_AMOUNT})\s*배치|배치(?:당|[ ]*용량(?:은|을)?)\s*(?P<last>{_AMOUNT}))(?:씩|에서|로|를|는)?", re.I)
+_COUNTS = {word: i for i, word in enumerate("한 두 세 네 다섯 여섯 일곱 여덟 아홉 열 열한 열두".split(), 1)}
+_BOTTLES = rf"(?:\s*(?:씩|[x×*])?\s*(?P<count>\d{{1,6}}|{'|'.join(_COUNTS)})\s*병(?!입))?"
+_ODD_PACK = re.compile(r"^\s*(?:씩\s*)?(?:[x×*+~–-]|또는|혹은|[\d.,/~–-]+\s*병(?!입)"
+                       rf"|[가-힣]{{1,6}}\s*병(?!입)|(?:과|와|하고|그리고|,|및|/)\s*(?:{_AMOUNT}(?!\s*병입)|\d+\s*병))", re.I)
+_QUANTITY = re.compile(rf"{_AMOUNT}{_BOTTLES}", re.I)
 
 
 def _volume_liters(amount, before, after):
@@ -42,6 +48,13 @@ def _volume_measurements(text, pattern):
         key = "완성량" if match["output"] or match["bottled"] else "기주"
         group = "bottled" if match["bottled"] else "amount"
         liters = _volume_liters(match[group], text[:match.start(group)], text[match.end(group):])
+        raw_count = match["count"]
+        count = _COUNTS.get(raw_count) or int(raw_count or 1)
+        if not count or _ODD_PACK.match(text[match.end():]):
+            raise ValueError("병 수는 ‘330mL씩 12병’처럼 한 규격과 양의 정수로 적어 주세요.")
+        liters *= count
+        if not math.isfinite(liters * 1000):
+            raise ValueError("총 용량과 병 수를 확인해 주세요.")
         if key in volumes and volumes[key] != liters:
             raise ValueError(f"{key} 용량을 하나로 정해 주세요.")
         volumes[key] = liters
@@ -58,7 +71,8 @@ def _infusion_volumes(product, goal):
                 rf"(?:최종|병입)\s*(?:목표|용량|량)|{product_names}")
     role = rf"(?P<output>{finished})|(?:담금용\s*|베이스\s*)?{base}|기주|베이스"
     pattern = re.compile(rf"(?:(?<![가-힣])(?:{role})(?:\s*(?:투입량|용량))?\s*(?:[은는을를이가만]\s*)?"
-                         rf"(?P<amount>{_AMOUNT})|(?P<bottled>{_AMOUNT})\s*병입)(?:씩|으로|로|를|는)?", re.I)
+                         rf"(?P<amount>{_AMOUNT})|(?P<bottled>{_AMOUNT})\s*병입){_BOTTLES}"
+                         rf"(?:씩|으로|로|를|는)?", re.I)
 
     previous = {}
     past = re.search(rf"(?:지난번|지난\s*배치|이전\s*배치)(?:에(?:는|서)?|는)?\s*(?=기주|{base}|베이스|병입량|완성량|{_AMOUNT})",
@@ -222,8 +236,11 @@ _FOOD = r"(?:감귤|유자|자몽|오렌지|레몬)\s*(?:껍질|제스트|과즙
 _FLAVORS = re.compile(rf"(?P<food>{_FOOD})|시트러스|감귤|유자|자몽|오렌지|레몬|쓴맛|쌉쌀|단맛|당도|달게|달콤|달달|"
                       r"바디|질감|피트|훈연|스모키|오크|나무향|산미|신맛|복숭아|사과|과일\s*향|"
                       r"바닐라|초콜릿|초콜렛|커피|계피|고소한\s*향")
+# A tasting can introduce a single-syllable fruit tag. Keep it out of 배치, 배럴 and 두 배로.
+_PEAR = r"(?<!\w)(?:서양)?배(?=(?:의)?\s*(?:향|맛|풍미)|(?:은|는|을|를|만|와|가|과|도)(?!\w)|\s*[,·])"
+_INTENSITY = r"(?:약하게|약한\s*채로|강하게|강한\s*채로|은은하게)"
 _GOAL_JOIN = re.compile(
-    r"((?:유지하|살리|늘리|높이|줄이|낮추|강화하|더하|추가하|넣|빼|그대로\s*두)(?:고|되|면서))"
+    rf"((?:유지하|살리|늘리|높이|줄이|낮추|강화하|더하|추가하|넣|빼|(?:그대로|{_INTENSITY})\s*두)(?:고|되|면서))"
     r"(?:\s*[,，]\s*|\s+)(?!\s|싶|있|보(?:고|면|자)|두(?:고|면|자))"
 )
 
@@ -233,7 +250,8 @@ def _changes(goal, flavor_tags, ingredient_tags):
                   key=lambda tag: (-len(tag), tag))
     pattern = _FLAVORS
     if tags:
-        pattern = re.compile(_FLAVORS.pattern + "|" + "|".join(re.escape(tag) for tag in tags))
+        aliases = (_PEAR if tag == "배" else re.escape(tag) for tag in tags)
+        pattern = re.compile(_FLAVORS.pattern + "|" + "|".join(aliases))
     matches = list(pattern.finditer(goal))
     for i, match in enumerate(matches):
         last = i
@@ -244,9 +262,13 @@ def _changes(goal, flavor_tags, ingredient_tags):
         if last + 1 < len(matches):
             after = re.sub(r"(?<=\s)(?:덜|더)\s*$", "", after)
         before = goal[:match.start()]
-        # A modifier immediately before the flavor belongs to it, e.g. '덜 달게'.
-        if re.search(r"(?:지|지는)\s*(?:않|말)|지\s*는\s*말", after):
+        if re.search(r"유지하?지\s*(?:는\s*)?(?:않|말)|지금보다.*유지", after):
+            direction = "확인"
+        elif re.search(r"(?:지|지는)\s*(?:않|말)|지\s*는\s*말", after):
             direction = "유지" if re.search(r"유지|그대로", after) else "확인"
+        elif re.search(rf"{_INTENSITY}\s*(?:유지|두|둬)", after):
+            direction = "유지"
+        # A modifier immediately before the flavor belongs to it, e.g. '덜 달게'.
         elif re.search(r"덜\s*$", before):
             direction = "감소"
         elif re.search(r"(?:말고|제외|빼|없애|줄|덜|낮|약하|약한|약하게|가볍|가벼)", after):
@@ -257,7 +279,7 @@ def _changes(goal, flavor_tags, ingredient_tags):
             direction = "강화"
         else:
             direction = "확인"
-        term = match.group()
+        term = "배" if match.group() == "서양배" else match.group()
         # '유자 향을 더해' names an aroma, while '유자를 넣어' names an ingredient.
         ingredient = bool(match.group("food"))
         if re.match(r"\s*(?:향|맛)", after):
@@ -360,6 +382,55 @@ def recipe_sketch(reference, goal):
         flavor_tags = ()
     plan = _recipe_plan(product, goal, flavor_tags)
     return RecipeDraft(f"{name} 변형 · {goal[:44]}", goal, "\n".join(filter(None, (base, plan))))
+
+
+def quantities_changed(old, new):
+    def quantities(text):
+        return [m[0] for m in _QUANTITY.finditer(text)]
+    return quantities(old) != quantities(new)
+
+
+def resize_reference(book, products, source, goal, calculation):
+    """Resolve just the saved source. A stale or removed tasting link cannot supply a new formula."""
+    local = re.fullmatch(r"note:(\d+)", source.key)
+    if local:
+        references = PrivateTastingStore(book).recipe_references(products, goal, note_id=int(local[1]))
+    else:
+        references = [p for p in products if p.key == source.key]
+    if len(references) != 1 or references[0].recipe_source != source:
+        raise ValueError("기준 제품이나 시음 연결이 바뀌었습니다. 원자료를 다시 확인해 주세요.")
+    reference = references[0]
+    if calculation is not None and calculation_source(reference) != calculation:
+        raise ValueError("원자료의 계산 수치가 변경됐습니다. 새 초안에서 확인해 주세요.")
+    return reference
+
+
+def resize_recipe(reference, old_goal, form):
+    """Regenerate only a recognizable calculation. Do not scale rounded numbers or user text."""
+    product = getattr(reference, "linked_product", reference)
+    if not product or not (product.hop_schedule or product.fruit_infusion):
+        raise ValueError("용량을 환산할 공개 배합이 없습니다.")
+    if not quantities_changed(old_goal, form.goal):
+        raise ValueError("목표에서 바꿀 기주·완성량 또는 배치 용량을 입력해 주세요.")
+
+    def inputs(goal):
+        amounts, previous, rest = _infusion_volumes(product, goal) if product.fruit_infusion else ({}, {}, goal)
+        return (amounts, _batch_liters(rest)), (previous, _BATCH_SIZE.sub(" ", rest).split())
+
+    old_amounts, old_context = inputs(old_goal)
+    new_amounts, new_context = inputs(form.goal)
+    if (old_context != new_context or old_amounts[0].keys() != new_amounts[0].keys()
+            or (old_amounts[1] is None) != (new_amounts[1] is None)
+            or _QUANTITY.sub("#", old_goal) != _QUANTITY.sub("#", form.goal)):
+        raise ValueError("목표나 이전 실측값이 달라졌습니다. 같은 문장에서 이번 용량만 변경해 주세요.")
+    if not new_amounts[0] and new_amounts[1] is None:
+        raise ValueError("기주·완성량 또는 배치 용량을 확인해 주세요.")
+    old = recipe_sketch(reference, old_goal)
+    if form.plan != old.plan and not form.plan.startswith(old.plan + "\n"):
+        raise ValueError("자동 작성한 본문과 다른 부분이 있어 직접 쓴 내용을 유지했습니다.")
+    fresh = recipe_sketch(reference, form.goal)
+    title = fresh.title if form.title == old.title else form.title
+    return replace(form, title=title, plan=fresh.plan + form.plan[len(old.plan):])
 
 
 def _recipe_plan(product, goal, terms):

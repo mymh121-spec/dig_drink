@@ -17,7 +17,7 @@ _ALIASES = {
     "레몬 껍질": ("레몬껍질", "lemon peel"), "후추": ("흑후추", "검은 후추", "pepper", "black pepper"),
     "고추": ("청양고추", "칠리", "chili", "chilli"), "산초": (), "화자오": ("쓰촨 페퍼",),
     "꽃향": ("꽃", "플로럴", "floral"), "오렌지": ("orange",),
-    "사과": ("apple",), "파인애플": ("pineapple",), "배": ("pear",),
+    "사과": ("apple",), "파인애플": ("pineapple",), "배": ("pear", "서양배"),
     "복숭아": ("peach",), "바나나": ("banana",), "체리": ("cherry",),
     "말린 과일": ("건과일", "말린과일", "dried fruit"),
     "말린 살구": ("건살구", "말린살구", "dried apricot"),

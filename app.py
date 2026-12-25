@@ -20,6 +20,8 @@ from drink_request import (direct_request, exclusion_notice, named_choices, pref
                            retailer_request, selection_index)
 from flavor_conditions_ui import render_tasting_evidence, show_flavor_conditions
 from lab_ui import LabDialog, extraction_request
+from taste_insights_ui import TasteDialog, insight_request
+from taste_reading import level_opinion
 from note_search_ui import NoteSearchPager
 from public_review_ui import show_public_comparison, show_recommendation
 from price_comparison import PriceComparisonDialog, compare_prices, comparison_request, comparison_shops
@@ -540,6 +542,10 @@ class CatalogDialog(tk.Toplevel):
             source.set("")
         if extraction_request(text) and self.preview_tastings:
             self.preview_tastings(prefer_csv="csv" in text.casefold())
+            return
+        insights = insight_request(text)
+        if insights:
+            TasteDialog(self, self.notebook, self.products, insights, on_change=self.refresh_discovery)
             return
         if command in ("추천근거비교", "추천근거비교해줘", "공개시음평과비교해줘", "왜이술이야"):
             self.open_card()
@@ -1507,6 +1513,7 @@ class App:
         memo_header.grid(row=9, column=0, columnspan=2, sticky="ew")
         ttk.Label(memo_header, text="시음 메모").pack(side="left")
         ttk.Button(memo_header, text="시음 데이터 추출", command=self.preview_tastings).pack(side="right")
+        ttk.Button(memo_header, text="취향 분석", command=self.open_insights).pack(side="right", padx=5)
         self.body = tk.Text(editor, height=6, wrap="word", undo=True, font=("맑은 고딕", 10))
         body_scroll = ttk.Scrollbar(editor, orient="vertical", command=self.body.yview)
         self.body.configure(yscrollcommand=body_scroll.set)
@@ -1654,6 +1661,8 @@ class App:
             return
         self.load_note(note_id, note)
         self.status.set("시음 기록을 저장했습니다.")
+        if level_opinion(note.body):
+            self.status.set("시음을 저장했습니다. ‘취향 분석 → 해석 확인’에서 향미 자체와 강도에 대한 평가를 구분할 수 있습니다.")
         self.refresh(reset=created)
         self.refresh_recommendations()
         if product is not None and self.request_window is not None and self.request_window.winfo_exists():
@@ -1783,6 +1792,13 @@ class App:
         return LabDialog(self.root, rows, self.notebook.path.parent / "lab", current=self.open_id,
                          draft=draft is not None, demo=self.demo, skipped=len(skipped), prefer_csv=prefer_csv)
 
+    def open_insights(self, page="취향"):
+        try:
+            return TasteDialog(self.root, self.notebook, load_catalog(), page, current=self.open_id,
+                               on_change=self.refresh_recommendations)
+        except (OSError, ValueError, sqlite3.Error):
+            self.status.set("저장된 시음과 제품 자료를 확인해 주세요.")
+
     def ask_for_drink(self, event=None):
         text = self.request_text.get().strip()
         if not text:
@@ -1791,6 +1807,11 @@ class App:
             return "break"
         if extraction_request(text):
             self.preview_tastings(prefer_csv="csv" in text.casefold())
+            self.request_text.set("")
+            return "break"
+        insights = insight_request(text)
+        if insights:
+            self.open_insights(insights)
             self.request_text.set("")
             return "break"
         design_note = re.fullmatch(r"이\s*(?:시음\s*)?기록(?:으로|을\s*기준으로)\s*레시피(?:를)?"

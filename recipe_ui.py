@@ -2,12 +2,13 @@ import re
 import sqlite3
 import tkinter as tk
 import webbrowser
+from difflib import unified_diff
 from tkinter import messagebox, ttk
 from urllib.parse import urlsplit
 
 from catalog import load_catalog
-from notebook import RecipeDraft
-from producer import TastingChoices, recipe_sketch, resolve_brief
+from notebook import RecipeDraft, RecipeSource, calculation_source
+from producer import TastingChoices, quantities_changed, recipe_sketch, resize_recipe, resize_reference, resolve_brief
 from recipe_tasting_ui import RecipeTastingsDialog
 
 
@@ -124,6 +125,8 @@ class RecipeDialog(tk.Toplevel):
         self.versions = []
         self.recipe_index = self.version_index = -1
         self.saved = RecipeDraft("")
+        self.calculated_goal = draft.goal if draft and draft.plan else ""
+        self.applied_calculation = None
         frame = ttk.Frame(self, padding=14)
         frame.pack(fill="both", expand=True)
         if not product and not recipes:
@@ -132,7 +135,7 @@ class RecipeDialog(tk.Toplevel):
             return
 
         self.geometry("710x590")
-        self.minsize(520, 470)
+        self.minsize(590, 490)
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.bind("<Escape>", lambda event: self.close())
         selectors = ttk.Frame(frame)
@@ -155,7 +158,7 @@ class RecipeDialog(tk.Toplevel):
         self.title_var = tk.StringVar(self)
         self.goal_var = tk.StringVar(self)
         self.entries = []
-        for label, field in (("제목", self.title_var), ("목표 향미", self.goal_var)):
+        for label, field in (("제목", self.title_var), ("목표 향미와 용량", self.goal_var)):
             ttk.Label(mine, text=label).pack(anchor="w")
             entry = ttk.Entry(mine, textvariable=field)
             entry.pack(fill="x", pady=(0, 4))
@@ -172,6 +175,8 @@ class RecipeDialog(tk.Toplevel):
         ttk.Button(actions, text="닫기", command=self.close).pack(side="right")
         self.save_button = ttk.Button(actions, text="버전 저장", command=self.save)
         self.save_button.pack(side="right", padx=(0, 6))
+        self.resize_button = ttk.Button(actions, text="용량 변경 미리보기", command=self.preview_resize)
+        self.resize_button.pack(side="right", padx=(0, 6))
         self.source_button = ttk.Button(actions, text="생산자 원문 열기", command=self.open_source)
         self.source_button.pack(side="right", padx=(0, 6))
         self.tastings_button = ttk.Button(actions, text="시음 결과", command=self.open_tastings, state="disabled")
@@ -280,6 +285,8 @@ class RecipeDialog(tk.Toplevel):
         self.restore_selection()
         self.set_source(version.product_name, version.source_kind, version.source_summary, version.source_url)
         self.saved = version.draft
+        self.calculated_goal = self.saved.goal
+        self.applied_calculation = None
         self.title_var.set(self.saved.title)
         self.goal_var.set(self.saved.goal)
         self.plan.configure(state="normal")
@@ -289,6 +296,7 @@ class RecipeDialog(tk.Toplevel):
         for entry in self.entries:
             entry.configure(state="normal" if index == 0 else "readonly")
         self.save_button.configure(state="normal" if index == 0 else "disabled")
+        self.resize_button.configure(state="normal" if index == 0 else "disabled")
         self.tastings_button.configure(state="normal")
         self.status.set("" if index == 0 else "이전 버전을 읽고 있습니다.")
 
@@ -309,17 +317,85 @@ class RecipeDialog(tk.Toplevel):
         if self.recipe_index >= 0:
             self.load_recipe(self.recipe_index)
 
-    def save(self):
+    def calculation_context(self):
+        if self.product is not None:
+            source = self.product.recipe_source
+            original = calculation_source(self.product)
+            version = None
+        else:
+            version = self.versions[self.version_index]
+            history = self.notebook.recipe_versions(version.recipe_id)
+            if self.version_index != 0 or not history or history[0] != version:
+                raise ValueError("다른 창에서 저장한 최신 버전을 다시 확인해 주세요.")
+            source = RecipeSource(version.product_key, version.product_name, version.source_kind,
+                                  version.source_url, version.source_summary)
+            original = self.notebook.recipe_calculation(version.recipe_id)
+        reference = resize_reference(self.notebook, load_catalog(), source, self.calculated_goal, original)
+        return version, reference, original
+
+    def preview_resize(self, *, saving=False):
+        """A preview can change the form only. A separate save creates the revision."""
+        if self.version_index > 0:
+            return
+        before = self.form_draft()
+        old_goal = self.calculated_goal
+        try:
+            context = self.calculation_context()
+            version, reference, original = context
+            after = resize_recipe(reference, old_goal, before)
+        except (ValueError, sqlite3.Error, OSError) as error:
+            self.status.set(str(error))
+            if saving and messagebox.askyesno(
+                    "자동 환산 보류", f"{error}\n\n용량과 배합을 직접 확인하셨나요? 현재 내용을 그대로 저장할까요?",
+                    parent=self, default=messagebox.NO):
+                if self.form_draft() == before and self.calculated_goal == old_goal:
+                    self.save(manual=True)
+            return
+
+        def lines(draft):
+            return [draft.title, *draft.plan.splitlines()]
+
+        changes = [line for line in unified_diff(lines(before), lines(after), n=0, lineterm="")
+                   if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))]
+        message = "\n".join(changes) or "계산 결과가 기존 값과 같습니다."
+        if version and original is None:
+            message += "\n\n이전 형식의 레시피입니다. 현재 카탈로그로 기존 배합을 재현해 비교했습니다."
+        if not messagebox.askyesno("용량 변경 미리보기", f"− 기존   + 변경\n\n{message}\n\n초안에 반영할까요? "
+                                   "저장은 버전 저장을 눌러야 완료됩니다.", parent=self, default=messagebox.NO):
+            self.status.set("용량 변경을 취소했습니다. 입력한 내용은 유지됩니다.")
+            return
+        try:
+            if (self.calculated_goal != old_goal or self.form_draft() != before
+                    or self.calculation_context() != context):
+                raise ValueError("초안이나 기준 자료가 바뀌었습니다. 다시 확인해 주세요.")
+        except (ValueError, sqlite3.Error, OSError) as error:
+            self.status.set(str(error))
+            return
+        self.applied_calculation = calculation_source(reference)
+        self.calculated_goal = after.goal
+        self.title_var.set(after.title)
+        self.plan.delete("1.0", "end")
+        self.plan.insert("1.0", after.plan)
+        self.status.set("초안에 반영했습니다. 확인한 뒤 버전 저장을 누르세요.")
+
+    def save(self, *, manual=False):
         if self.version_index > 0:
             return
         try:
             draft = self.form_draft()
+            if not manual and self.calculated_goal and quantities_changed(self.calculated_goal, draft.goal):
+                self.preview_resize(saving=True)
+                return
+            if self.applied_calculation is not None and not manual:
+                _, reference, _ = self.calculation_context()
+                if self.applied_calculation != calculation_source(reference):
+                    raise ValueError("공개 배합이 바뀌었습니다. 다시 확인해 주세요.")
             if self.product is not None:
                 version = self.notebook.create_recipe(self.product, draft)
             else:
                 previous = self.versions[0]
                 version = self.notebook.revise_recipe(previous.recipe_id, previous.version, draft)
-        except (ValueError, sqlite3.Error) as error:
+        except (ValueError, sqlite3.Error, OSError) as error:
             messagebox.showerror("레시피 저장 실패", str(error), parent=self)
             return
         if self.product is not None:

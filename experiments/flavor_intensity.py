@@ -192,10 +192,10 @@ def replay(book, products):
     for phrase in ("약해서", "강해서"):
         book.save(replace(again, body=f"피트 향이 {phrase} 좋았다."), second)
         match = candidates(book, products)[target.key]
-        assert [(f.term, f.liked, f.disliked) for f in match.flavors] == [("피트", 2, 0)]
+        assert [(f.term, f.liked, f.disliked) for f in match.flavors] == [("피트", 1, 0)]
     for phrase in ("강해서", "너무 약해서"):
         book.save(replace(again, body=f"피트 향이 {phrase} 아쉬웠다."), second)
-        assert target.key not in candidates(book, products)
+        assert target.key in candidates(book, products)
     assert not book.compare_flavors(first, second)
     book.save_observation(first, Observation("피트", "느꼈음", "좋았음"))
     book.save_observation(second, Observation("피트", "느꼈음", "아쉬웠음"))
@@ -225,7 +225,7 @@ def replay(book, products):
         else:
             raise AssertionError("stale answer applied")
     assert history(Notebook(book.path)) == original
-    print("peat: first liked, second too weak -> excluded; after confirmation -> first only")
+    print("peat: strength-only assessment excluded from flavor votes; explicit corrections rechecked")
     return second
 
 
@@ -265,9 +265,11 @@ def check_plans(book, ident, products):
             if expected is not None:
                 total += 1
                 hits += actions(before) == expected
+                assert actions(before) == expected, (goal, actions(before))
+            else:
+                assert actions(before) == (f"{term} 확인",), (goal, actions(before))
             assert actions(after) == expected, (goal, actions(after))
             if term == "피트" and "단맛" in phrase:
-                assert actions(before) == ("피트 감소", "단맛 감소")
                 for draft in (before, after):
                     saved = book.create_recipe(ref, draft)
                     reopened, = Notebook(book.path).recipe_versions(saved.recipe_id)

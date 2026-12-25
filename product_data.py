@@ -110,6 +110,14 @@ _ABV = re.compile(r"(?:도수|알코올(?:\s*도수)?|알콜|abv|alc\.?)\s*(?:�
 _ABV_AFTER = re.compile(r"(?<![\d.\-])(\d{1,3}(?:\.\d+)?)\s*(?:%\s*(?:abv|alc|로\s*병입)|도(?=\s*(?:제품|위스키|증류주|소주|약주|럼|진)))")
 _STRENGTH = re.compile(r"(?<![\d.\-])(-?\d{1,3}(?:\.\d+)?)\s*(?:%|도)(?![a-z]|씨|쯤|에서|로\s*마)")
 _VOLUME = re.compile(r"(?<![\d.\-])(-?\d{1,6}(?:\.\d+)?)\s*(ml|cl|l|밀리리터|리터)(?![a-z])")
+# A separator in '43% - 700mL' joins two fields. Only mask compatible units.
+_MEASURE_RANGE = re.compile("|".join(
+    rf"(?<![\d.])\d+(?:\.\d+)?\s*(?:{units})?\s*(?:[~–—-]|에서|부터)\s*"
+    rf"\d+(?:\.\d+)?\s*(?:{units})(?![a-z])"
+    for units in ("%|도", "ml|cl|l|밀리리터|리터", "년|개월|years?|months?|yo")
+))
+_POUR_BEFORE = re.compile(r"(?:시음량|시음|마신\s*양|한\s*잔|가수|따른\s*양|샘플|시료)\s*[:=]?\s*$")
+_POUR_AFTER = re.compile(r"\s*(?:정도|씩|를|을)?\s*(?:마셨|마시|따라|따랐|가수|시음|한\s*잔|씩|샘플|시료)")
 _VINTAGE = re.compile(r"(?:빈티지|vintage)\s*[:=]?\s*(\d{4})(?!\d)|(?<!\d)(\d{4})\s*(?:빈티지|vintage|년산)")
 _AGE = re.compile(r"(?<![\d.~\-])(?:(최소|at least)\s*)?(\d{1,3})\s*(년|개월|years?|months?|yo)"
                   r"(?:간)?\s*(이상)?\s*(숙성|old|aged)?(?![a-z])")
@@ -118,9 +126,10 @@ _SKIP = re.compile(r"싶|했으면|좋겠|예정|목표|추천해|아니|아님|
 _SPEC = re.compile(r"^(?:주종|원산지|생산국|제조국|알코올(?=\s*(?:도수|[:=\d]))|알콜(?=\s*(?:도수|[:=\d]))|도수|용량|숙성|제조법|공정|원재료명?|원료|재료|"
                    r"ingredients?|country|category|abv|alc|캐스크|cask|빈티지|vintage)\s*(?:[:=]|\s)")
 _TASTING_MARKER = re.compile(
-    r"(?:^|[,|/]\s*)(?:(?:향|맛|여운|질감|nose|palate|finish)(?:\s*:|[은는]\s)"
+    r"(?:^|[,|/]\s*|(?:에\s*비해|치고는?)\s+)(?:(?:향|맛|여운|질감|nose|palate|finish)(?:\s*:|[은는]\s)"
     r"|(?=(?:입안|목이|목은|혀가|맵|매운맛|매워|매웠|화끈|알싸|따끔|따갑|칼칼|얼얼|알(?:코올|콜)\s*(?:자극|감)"
-    r"|(?:후추|향신료|계피|생강|고추|정향|화자오|산초)\s*(?:향|냄새|맛))))")
+    r"|바디|탄산감|산미|텍스[처쳐]|[가-힣a-z]{1,12}(?:\s+[가-힣a-z]{1,10})?\s*(?:(?<!정)(?<!회)향기?|냄새|맛)"
+    r"(?=이|은|을|도|과|만|가|는|를|와|\W|$))))")
 _SPLIT = re.compile(r"[\n;。!]+|\.(?!\d)")
 
 
@@ -129,11 +138,12 @@ def sensory_text(text):
     result = []
     for part in _SPLIT.split(text):
         part = label_key(part)
-        if _SPEC.match(part):
+        if _SPEC.match(part) or _INGREDIENT.search(part):
             marker = _TASTING_MARKER.search(part)
-            if not marker:
+            if marker:
+                part = part[marker.start():].lstrip(",|/ ")
+            elif _SPEC.match(part):
                 continue
-            part = part[marker.start():].lstrip(",|/ ")
         if _CASK.search(part):
             part = _CASK.sub(" ", part)
             part = re.sub(r"(?:에서|로|으로)?\s*(?:피니[시쉬]|finish)(?:한|했\w*|함|ed|\s*$)", " ", part)
@@ -158,6 +168,12 @@ def _read_specs(text, source, add):
     for part in _SPLIT.split(label_key(text)):
         if not public:
             part = _OMITTED.sub(" ", part)
+            # Negation or uncertainty in a tasting clause does not qualify a labelled spec.
+            if _SPEC.match(part):
+                marker = _TASTING_MARKER.search(part)
+                if marker and marker.start() and (_SKIP.search(part, marker.start())
+                                                   or _UNCERTAIN.search(part, marker.start())):
+                    part = part[:marker.start()]
         if not part.strip() or (not public and _SKIP.search(part)):
             continue
         uncertain = bool(_UNCERTAIN.search(part))
@@ -184,20 +200,30 @@ def _read_specs(text, source, add):
                 ingredients = re.split(r"(?:[,/|]|\s)\s*(?:제조법|도수|용량|숙성|피니시|공정|주종|빈티지|캐스크)\s*[:=]", material_list)[0]
                 for term in _MAT.finditer(ingredients):
                     put("ingredients", _MATERIAL[term[1]])
+        # '700mL에서 30mL 한 잔' describes a pour from one bottle, not a range.
+        def mask_range(match):
+            if "에서" in match[0] and _POUR_AFTER.match(part[match.end():]):
+                return match[0]
+            return " "
+
+        measures = _MEASURE_RANGE.sub(mask_range, part)
         for pattern in (_ABV, _ABV_AFTER):
-            for m in pattern.finditer(part):
+            for m in pattern.finditer(measures):
                 put("abv_pct", float(m[1]))
-        compact = not public and _STRENGTH.search(part) and (
-            _TYPE.search(part) or _VOLUME.search(part) or _STRENGTH.fullmatch(part.strip()))
-        if (label or compact) and not _ABV.search(part):
-            for m in _STRENGTH.finditer(part):
-                if re.search(r"할인|맥아|함량|비율|시음 온도|실온|냉장", part):
+        compact = not public and _STRENGTH.search(measures) and (
+            _TYPE.search(measures) or _VOLUME.search(measures) or _STRENGTH.fullmatch(measures.strip()))
+        if (label or compact) and not _ABV.search(measures):
+            # Do not let ingredient percentages hide or replace the bottle's ABV.
+            label_text = _INGREDIENT.sub(" ", measures)
+            for m in _STRENGTH.finditer(label_text):
+                context = re.split(r"[,|/]", label_text[:m.start()])[-1]
+                if re.search(r"할인|맥아|함량|비율|시음\s*온도|실온|냉장", context):
                     continue
-                if re.search(r"할인|함유|배합", part[m.end():].lstrip()[:3]):
+                if re.search(r"할인|함유|배합", label_text[m.end():].lstrip()[:3]):
                     continue
                 put("abv_pct", float(m[1]))
-        for m in _VOLUME.finditer(part):
-            if re.match(r"\s*(?:정도|씩|를|을)?\s*(?:마셨|마시|따라|따랐|가수|시음)", part[m.end():]):
+        for m in _VOLUME.finditer(measures):
+            if _POUR_BEFORE.search(measures[:m.start()]) or _POUR_AFTER.match(measures[m.end():]):
                 continue
             if not (public or label or compact or re.search(r"용량|병입|한 병|volume|bottle|abv|도수", part)
                     or m[0] == part.strip()):
@@ -206,9 +232,9 @@ def _read_specs(text, source, add):
             put("volume_ml", int(amount) if amount.is_integer() else amount)
         for m in _VINTAGE.finditer(part):
             put("vintage", int(m[1] or m[2]))
-        for m in _AGE.finditer(part):
-            if not (m[5] or m[3] == "yo" or re.search(r"(?:숙성(?:기간)?|aged|age)\s*[:=]?\s*$", part[:m.start()])
-                    or (label and m[3] == "년" and not part[m.end():].startswith("산"))):
+        for m in _AGE.finditer(measures):
+            if not (m[5] or m[3] == "yo" or re.search(r"(?:숙성(?:기간)?|aged|age)\s*[:=]?\s*$", measures[:m.start()])
+                    or (label and m[3] == "년" and not measures[m.end():].startswith("산"))):
                 continue
             months = int(m[2]) * (1 if m[3] in ("개월", "month", "months") else 12)
             put("min_age_months" if m[1] or m[4] else "age_months", months)

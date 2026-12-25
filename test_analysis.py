@@ -31,6 +31,30 @@ def parse(text):
 
 
 class VocabularyTests(unittest.TestCase):
+    def test_mixed_product_and_tasting_sentences(self):
+        from experiments.extraction_quality import comparisons
+        for number, kind, expected, actual in comparisons():
+            with self.subTest(number=number, kind=kind):
+                self.assertEqual(expected, actual)
+
+    def test_spice_names_ranges_and_serving_sizes_are_not_observations(self):
+        self.assertFalse(extract_sensory("원료: 고추, 정향, 회향, 생강."))
+        for text in ("도수 42%~46%.", "도수 40에서 45도.", "용량 0.5L-1L.", "숙성 10 ~ 12년."):
+            self.assertFalse(facts(text), text)
+        self.assertEqual(facts("위스키 40%, 시음 온도 18도, 한 잔 20mL.")["abv_pct"].values, (40,))
+        self.assertNotIn("volume_ml", facts("위스키 40%, 시음 온도 18도, 한 잔 20mL."))
+
+    def test_independent_specs_survive_dashes_pours_and_negative_tasting_clauses(self):
+        for text in ("도수 43% - 700mL, 자몽 향이 강했다.", "위스키 43%, 700mL에서 30mL 한 잔.",
+                     "도수 43%, 용량 700mL, 사과 향은 강하지 않았다.",
+                     "도수 43%, 용량 700mL, 사과 향은 아마 강했던 듯."):
+            with self.subTest(text=text):
+                rows = facts(text)
+                self.assertEqual(rows["abv_pct"], facts("도수 43%.")["abv_pct"])
+                self.assertEqual(rows["volume_ml"], facts("용량 700mL.")["volume_ml"])
+        self.assertFalse(facts("숙성 10~12 years old. 용량 33cL에서 0.5L."))
+        self.assertFalse(facts("도수 43%가 아니었다."))
+
     def test_new_terms_across_stages(self):
         rows = extract_sensory("향: 농향형, 청포도와 장미\n맛: 카카오, 헤이즐넛, 쌉싸름함\n"
                                "N: 라벤더, sea breeze, iodine, leather\nP: maple syrup, 토피, 버터스카치\n"

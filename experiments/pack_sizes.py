@@ -218,14 +218,15 @@ def producer_trial(book, catalog, parse):
     request = previous + "330mL씩 12병"
     _, raw = sketch(request)
     ref, fixed = sketch(as_totals(request, parse))
-    print("목표 완성량 전후", [s for draft in (raw, fixed) for s in draft.plan.splitlines()
+    assert raw.plan == fixed.plan
+    print("목표 완성량 · 앱과 총량 직접 입력", [s for draft in (raw, fixed) for s in draft.plan.splitlines()
                          if s.startswith("목표 완성량")])
     assert "목표 완성량   3960mL" in fixed.plan and "진 약 4950mL" in fixed.plan
     form = "지난번 기주 700mL, 병입량 280mL씩 2병. 이번 완성량 400mL"
     _, old = sketch(form)
     _, new = sketch(as_totals(form, parse))
-    assert "진 약 500mL" in new.plan
-    print("이전 병입량 해석 전후", [[s.split(" 기준")[0] for s in d.plan.splitlines()
+    assert old.plan == new.plan and "진 약 500mL" in new.plan
+    print("이전 병입량 · 앱과 총량 직접 입력", [[s.split(" 기준")[0] for s in d.plan.splitlines()
                             if s.startswith("담금에 쓸")] for d in (old, new)])
     _, base = sketch(as_totals("기주 0.5L 2병", parse))
     assert "진 1000mL" in base.plan
@@ -235,7 +236,7 @@ def producer_trial(book, catalog, parse):
         except ValueError:
             continue
         raise AssertionError(unknown)
-    item = book.create_recipe(ref, replace(fixed, goal=raw.goal, plan=f"병입 목표 · 330mL × 12병\n{fixed.plan}"))
+    item = book.create_recipe(ref, raw)
     saved, = Notebook(book.path).recipe_versions(item.recipe_id)
     assert "330mL씩 12병" in saved.draft.goal and "3960mL" in saved.draft.plan
     # 완성량과 양조 배치량은 다를 수 있다. 사고 싶은 병 수만으로 원료를 환산하지 않는다.

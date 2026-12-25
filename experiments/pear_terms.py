@@ -70,7 +70,7 @@ def directions(draft):
 def evaluate(book, ident, rules):
     ref, _ = producer.resolve_brief([MALT], f"내 기록에서 기록 {ident}번", "배 향은 그대로", notebook=book)
     assert ref.flavor_tags == ("배",) and not hasattr(ref, "feedback")
-    assert directions(producer.recipe_sketch(ref, "배럴 향은 더 강하게")) == ("강화",)
+    assert not directions(producer.recipe_sketch(ref, "배럴 향은 더 강하게"))
     assert not directions(producer.recipe_sketch(replace(ref, flavor_tags=()), "배럴 향은 더 강하게"))
     for label, rule in rules.items():
         matched, failed = [], []
@@ -85,7 +85,9 @@ def evaluate(book, ident, rules):
                     else:
                         failed.append(text)
                 matched.append(f"{group} {correct}/{len(cases)}")
-            if rule == explicit:
+            if rule is None:
+                assert not failed, failed
+            elif rule == explicit:
                 assert failed == ["서양배 향을 더 강하게"]
                 mixed = producer.recipe_sketch(ref, "배 향은 그대로 두고 배치 양은 늘려줘")
                 assert directions(mixed) == ("유지",) and "배치 양은 늘려줘" in mixed.plan

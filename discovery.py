@@ -4,17 +4,18 @@ import hashlib
 import re
 import sqlite3
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
 from catalog import Product, UnitBudget, catalog_key, catalog_profiles, price_edition_key
 from lab_data import LabSample
-from notebook import Note, RecipeSource, import_key_for, label_key, notes_from_markdown, tasting_response
+from notebook import Note, RecipeSource, import_key_for, label_key, notes_from_markdown, tasting_response, tasting_revision
 from product_data import matching_release, product_facts
-from sensory import extract_sensory, requested_terms
+from sensory import requested_terms
 from taste_profile import Recommendation, Signal, rank
+from taste_reading import BOTTLE, ScopeIndex, interpret, level_opinion
 
 
 def _requested_flavors(products, request):
@@ -36,8 +37,15 @@ class Tasting:
     feedback: list = field(default_factory=list)
     note_id: int | None = None
     linked_product: Product | None = None
+    decisions: dict = field(default_factory=dict)
 
-    def recipe_reference(self, vocabulary, linked_product=None):
+    @property
+    def day(self):
+        if "기본일 적용" in self.source or len(self.note.tasted_on) != 10:
+            return None
+        return date.fromisoformat(self.note.tasted_on)
+
+    def recipe_reference(self, vocabulary, linked_product=None, *, index=None):
         """Keep only local picker metadata and known terms, never a copy of the journal."""
         note = self.note
         if self.note_id is not None:
@@ -49,11 +57,12 @@ class Tasting:
             source = "연결한 기록 파일" + (" (기본일 적용)" if "기본일 적용" in self.source else "")
         terms = []
         if vocabulary:
-            terms.extend(item.term for item in extract_sensory(note.body, self.feedback)
+            reading = interpret(self, index or ScopeIndex([linked_product] if linked_product else []))
+            terms.extend(item.term for item in reading.observations
                          if item.perceived == "느꼈음")
             # Preserve custom expressions without adding back a negated known descriptor.
             custom = [term for term, perceived, _ in self.feedback if perceived == "느꼈음"]
-            custom.extend(re.findall(r"(?<![가-힣])([가-힣]{1,10}(?:향|맛))(?=[은는이가을를과와도\s,.]|$)", note.body))
+            custom.extend(re.findall(r"(?<![가-힣])([가-힣]{1,10}(?:향|맛))(?=[은는이가을를과와도\s,.]|$)", reading.body))
             terms.extend(term for term in custom if term in vocabulary and not requested_terms(term))
         tags = tuple(dict.fromkeys(term for term in terms if term in vocabulary))
         label = TastingLabel(note.drink, note.tasted_on, note.edition)
@@ -140,6 +149,10 @@ def history(book, *, note_id=None, skipped_files=None):
         if descriptor:
             by_id[ident].feedback.append((descriptor, perceived, preference))
     records = list(by_id.values())
+    for ident, revision, term, decision in book.tasting_decisions(note_id):
+        record = by_id.get(ident)
+        if record and revision == tasting_revision(record.note, record.key, record.feedback):
+            record.decisions[term] = decision
     if note_id is not None:
         return records
     def identity(note):
@@ -180,7 +193,7 @@ _NOT_PERCEIVED = re.compile(r"(?:못|안)\s*(?:찾|느끼|느꼈|느껴|맡|났|
 _OTHER_SPEAKER = re.compile(r"(?:친구|동행|평론가|리뷰어)(?:는|은|가|이)|(?:리뷰|시음평|생산자\s*설명)(?:에서|에는|에선|에\s*따르)")
 _SELF = re.compile(r"(?:^|[\s,])(?:나는|난|내가|내게는|나한테는|저는|제가)(?=\s|$)")
 _CLAUSE_END = re.compile(r"(?P<contrast>반면|그런데|다만)|(?P<comma>[,，])|"
-                         r"(?:지만|는데|은데|인데|한데|으나|(?:았|었|였|했|됐|났|있|없|나|좋|싫|느껴지|강하|약하|진하)고)(?=[\s,，]|$)|"
+                         r"(?:지만|는데|은데|인데|한데|으나|(?:았|었|였|웠|했|됐|났|있|없|나|좋|싫|느껴지|강하|약하|진하)고)(?=[\s,，]|$)|"
                          r"[\n;!。?]+|\.(?!\d)")
 _SCORE = re.compile(r"(?<![\d./])([0-4](?:\.\d)?|5(?:\.0)?)\s*/\s*5(?![\d./])")
 _ATTRIBUTE_SCORE = re.compile(r"(?:강도|선호도?)\s*(?:는|가)?\s*[:=]?\s*$")
@@ -339,9 +352,17 @@ def _untried(products, records):
             and not any(name_key(n) in seen_names for n in (p.name, p.korean_name, *p.aliases))]
 
 
-def _analyze(products, records, catalog, *, evidence_for=()):
+def recent_samples(records):
+    days = [r.day for r in records]
+    last = max((day for day in days if day), default=None)
+    return {i for i, day in enumerate(days) if day and (last - day).days < 90}
+
+
+def _analyze(products, records, catalog, *, evidence_for=(), readings=None):
     """Translate private data to catalog vocabulary before calling the pure scorer."""
     sources = {p.key: p for p in (catalog if catalog is not None else products)}
+    index = ScopeIndex(sources.values()) if readings is None else None
+    recent = recent_samples(records)
     candidates = _untried(products, records)
     pattern = _flavor_pattern(candidates)
     tags = {p.key: frozenset(flavor_key(t) for t in p.flavor_tags) for p in candidates}
@@ -349,7 +370,8 @@ def _analyze(products, records, catalog, *, evidence_for=()):
     requested = set().union(*(tags[k] for k in evidence_for if k in tags))
     signals, reasons, context = [], [], []
     samples, releases, groups = {}, {}, {}
-    for record in records:
+    for position, record in enumerate(records):
+        reading = interpret(record, index) if readings is None else readings[position]
         sample = samples.get(id(record), len(samples))
         before = len(signals)
         explicit = defaultdict(list)
@@ -357,23 +379,35 @@ def _analyze(products, records, catalog, *, evidence_for=()):
             key = flavor_key(feedback[0])
             if key in vocabulary:
                 explicit[key].append(feedback)
+        for term, decision in {**reading.levels, **reading.inferred, **record.decisions}.items():
+            key = flavor_key(term)
+            if term == BOTTLE or key not in vocabulary:
+                continue
+            if decision in ("좋았음", "아쉬웠음"):
+                perception = tasting_response(o.perceived for o in reading.observations if o.term == term)
+                explicit[key] = [(term, perception, decision)]
+            else:
+                explicit[key] = [(term, "선호 보류", decision)]
         for key, entries in explicit.items():
             perceived = tasting_response(row[1] for row in entries)
             preference = tasting_response(row[2] for row in entries)
             if perceived in ("느꼈음", "미평가") and preference in ("좋았음", "아쉬웠음"):
                 positive = preference == "좋았음"
-                signals.append(Signal(sample, key, positive))
+                signals.append(Signal(sample, key, positive, recent=position in recent))
                 if key in requested:
-                    passage = f"향미 피드백 · {perceived} · {preference}\n{record.note.body}"
+                    origin = "메모 분석" if entries[0][0] in reading.inferred else "향미 피드백"
+                    passage = f"{origin} · {perceived} · {preference}\n{record.note.body}"
                     reasons.append((key, Reason(record, entries[0][0], passage, positive)))
             elif key in requested:
                 context.append((key, (record.note, entries[0][0], perceived, preference)))
         if pattern:
-            for positive, passage, bottle_rating in signed_passages(record.note.body):
+            for positive, passage, bottle_rating in signed_passages(reading.body):
+                if level_opinion(passage) or (bottle_rating and BOTTLE in record.decisions):
+                    continue
                 terms = dict.fromkeys(flavor_key(m[0]) for m in pattern.finditer(catalog_key(passage)))
                 for key in terms:
                     if key in vocabulary and key not in explicit:
-                        signals.append(Signal(sample, key, positive, bottle_rating))
+                        signals.append(Signal(sample, key, positive, bottle_rating, position in recent))
                         if key in requested:
                             reasons.append((key, Reason(record, key, passage, positive, bottle_rating)))
         if len(signals) > before and sample not in groups:
@@ -415,11 +449,13 @@ class PrivateTastingStore:
         catalog = {p.key: p for p in products}
         vocabulary = _requested_flavors(catalog.values(), request)
         records = self._records(note_id=note_id, skipped_files=skipped_files)
-        return [r.recipe_reference(vocabulary, catalog.get(r.key)) for r in records]
+        index = ScopeIndex(catalog.values())
+        return [r.recipe_reference(vocabulary, catalog.get(r.key), index=index) for r in records]
 
     def lab_previews(self, products, *, draft=None, skipped_files=None):
         """Keep re-tastings separate. Group only explicitly labelled editions of the same drink."""
         catalog = {p.key: p for p in products}
+        index = ScopeIndex(catalog.values())
         aliases = defaultdict(set)
         for p in catalog.values():
             for name in (p.name, p.korean_name, *p.aliases):
@@ -454,9 +490,9 @@ class PrivateTastingStore:
                 refs.append(("연결 제품" if product else "제품명 일치", match.checked_on, match.url))
             if release:
                 refs.append(("출시판 자료", release.checked_on, release.url))
-            facts = product_facts(note, match, by_name=not product, release=release)
-            sample = LabSample(product.category if product else None, group, extract_sensory(note.body, record.feedback),
-                               facts)
+            reading = interpret(record, index)
+            facts = product_facts(replace(note, body=reading.body), match, by_name=not product, release=release)
+            sample = LabSample(product.category if product else None, group, reading.observations, facts)
             previews.append(LocalPreview(label, record.note_id, sample, tuple(refs)))
         return tuple(previews)
 
@@ -480,6 +516,11 @@ class PrivateTastingStore:
         records = self._records()
         ranked, _ = _analyze(tuple(products), records, catalog)
         return bool(records), ranked
+
+    def insights(self, products):
+        """Read the full local view only on explicit request, outside the ranking DTOs."""
+        from taste_insights import TasteInsights
+        return TasteInsights(self._records(), products)
 
     def local_evidence(self, summary, product, pool, *, catalog=None):
         """Explicit local read. Refuse evidence for a stale rank or a different selection."""
