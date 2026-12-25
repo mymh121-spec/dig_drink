@@ -62,7 +62,8 @@ class DemoTests(unittest.TestCase):
             with patch("demo.gettempdir", return_value=str(checkout)), \
                  patch("demo.Path.home", return_value=Path(fallback)):
                 with demo_notebook() as demo:
-                    self.assertTrue(demo.path.is_relative_to(Path(fallback)))
+                    # A Windows runner may expose TEMP as an 8.3 alias.
+                    self.assertTrue(demo.path.resolve().is_relative_to(Path(fallback).resolve()))
                     self.assertFalse(demo.path.is_relative_to(checkout))
             self.assertEqual(list(Path(fallback).iterdir()), [])
 

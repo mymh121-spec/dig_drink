@@ -317,7 +317,10 @@ class ProducerTests(unittest.TestCase):
                 ref, _ = resolve_brief(self.products, f"내 기록에서 {name}처럼 단맛은 줄여줘", "",
                                        notebook=book, skipped_files=skipped)
                 self.assertEqual(ref.note_id, expected_id)
-                self.assertEqual(skipped, [i for i, path in enumerate(book.recommendation_files(), 1) if path != good])
+                expected = [i for i, path in enumerate(book.recommendation_files(), 1)
+                            if path.resolve() != good.resolve()]
+                self.assertEqual(len(expected), 2)
+                self.assertEqual(skipped, expected)
                 self.assertNotIn("누락", ref.recipe_source.summary)
 
     def test_sketch_is_only_persisted_on_save_and_tastings_link_to_a_version(self):
