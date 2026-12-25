@@ -145,14 +145,18 @@ def check_pairs(path):
         ident = book.save(one, interest_id=links[p.key][0])
         book.save_observation(ident, Observation(term, "느꼈음", "좋았음"))
         two = replace(one, drink=q.korean_name)
-        book.save(two, ident)
-        assert suggested_keys(book, ident, [p, q]) == [q.key]
+        try:
+            book.save(two, ident)
+        except ValueError as exc:
+            assert "제품이 달라졌습니다" in str(exc)
+        else:
+            raise AssertionError("제품 확인 없는 이름 변경")
         before = opened(book, ident)
-        assert confirmed_change(book, before, two, links[q.key])
+        book.revise_tasting(book.edit_state(ident), two, target=q)
         assert suggested_keys(book, ident, [p, q]) == [p.key]
         assert opened(book, ident).feedback == before.feedback
     print(f"이름 확인 · 같은 제품 {same}, 직접 확인 {unknown}, 다른 한글명 {different}")
-    print(f"공통 향미로 후보 둘을 비교한 {common}쌍 · 변경한 이름의 제품이 다시 추천됨, 연결 정정 후 모두 제외")
+    print(f"공통 향미가 있는 {common}쌍 · 무확인 변경 차단, 연결 정정 후 모두 추천에서 제외")
 
 
 def continuity(path):
@@ -272,7 +276,8 @@ def check_windows(root, folder):
             else:
                 ui.load_note(book.save(BASE, interest_id=links[A.key][0]), BASE)
             ui.fields["drink"].set(B.korean_name)
-            ui.save()
+            with patch("app.messagebox.askyesnocancel", return_value=False):
+                ui.save()
             if pending:
                 error.assert_called_once()
                 assert ui.open_id is None and not book.search(B.korean_name)

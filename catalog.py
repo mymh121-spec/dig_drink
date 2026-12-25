@@ -4,7 +4,7 @@ import re
 import unicodedata
 from collections import defaultdict
 from dataclasses import MISSING, dataclass, fields, replace
-from datetime import date
+from datetime import date, datetime, timezone
 from fractions import Fraction
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -65,6 +65,10 @@ class BottlePrice:
     available: bool
     bottles: int = 1
     edition: str = ""
+    kind: str = "public"
+    valid_from: str = ""
+    valid_until: str = ""
+    confirmed: bool = False
 
     @property
     def offer_key(self):
@@ -77,9 +81,28 @@ class BottlePrice:
             raise ValueError("가격, 용량, 판매처, 날짜 및 출처를 확인해 주세요.")
         _validate_day(self.checked_on, "가격")
         _validate_address(self.url, "가격")
+        if self.kind not in ("public", "member", "coupon") or type(self.confirmed) is not bool:
+            raise ValueError("가격 구분과 할인 자격을 확인해 주세요.")
+        if self.kind == "public":
+            if self.valid_from or self.valid_until or self.confirmed:
+                raise ValueError("일반가는 할인 조건을 비워 주세요.")
+        else:
+            try:
+                start, end = map(datetime.fromisoformat, (self.valid_from, self.valid_until))
+                if not start.tzinfo or not end.tzinfo or start > end:
+                    raise ValueError
+            except (ValueError, TypeError):
+                raise ValueError("할인가의 시작·종료 시각과 시간대를 확인해 주세요.") from None
+
+    def eligible(self, now=None):
+        if self.kind == "public":
+            return True
+        now = now or datetime.now(timezone.utc)
+        return (self.confirmed and self.kind in ("member", "coupon")
+                and datetime.fromisoformat(self.valid_from) <= now <= datetime.fromisoformat(self.valid_until))
 
     def comparable(self, today: date) -> bool:
-        return self.available and 0 <= (today - date.fromisoformat(self.checked_on)).days <= 30
+        return self.available and self.eligible() and 0 <= (today - date.fromisoformat(self.checked_on)).days <= 30
 
     @property
     def per_100_ml(self):
@@ -91,7 +114,8 @@ class BottlePrice:
             state = "관측 당시 품절"
         edition = f" · {self.edition}" if self.edition else ""
         per_100_ml = rounded_won(self.per_100_ml)
-        return (f"{self.krw:,}원 / {self.ml}mL {self.bottles}병{edition} · 100mL당 약 {per_100_ml:,}원"
+        kind = {"public": "", "member": "회원가 ", "coupon": "쿠폰가 "}[self.kind]
+        return (f"{kind}{self.krw:,}원 / {self.ml}mL {self.bottles}병{edition} · 100mL당 약 {per_100_ml:,}원"
                 f" · {self.shop} · {self.checked_on} · {state}")
 
     def fits_budget(self, bounds, today):
@@ -200,19 +224,34 @@ class Product:
     def observed_prices(self):
         return ((self.price,) if self.price else ()) + self.other_prices
 
-    def with_prices(self, local, today, bounds=None):
+    def with_prices(self, local, today, bounds=None, *, releases=None):
         latest = {}
-        for quote in (*self.observed_prices, *local):
-            previous = latest.get(quote.offer_key)
+        # Refresh personal offers from the ledger. Never inherit expired discounts
+        # from a previous search result.
+        public = [q for q in self.observed_prices if q.kind == "public"]
+        for quote in (*public, *local):
+            if releases is not None and not any(
+                    review_edition_relation(self, r.label, quote.edition) == "표기 동일" for r in releases):
+                continue
+            key = (*quote.offer_key, quote.kind)
+            previous = latest.get(key)
             if quote.checked_on <= today.isoformat() and (previous is None or previous.checked_on <= quote.checked_on):
-                latest[quote.offer_key] = quote
+                latest[key] = quote
 
         def priority(q):
             amount = q.per_100_ml if isinstance(bounds, UnitBudget) else q.krw
             return (q.bottles != 1, not q.fits_budget(bounds, today), not q.comparable(today),
-                    amount if q.comparable(today) else 0, -date.fromisoformat(q.checked_on).toordinal(), q.offer_key)
+                    amount if q.comparable(today) else 0, -date.fromisoformat(q.checked_on).toordinal(), q.offer_key,
+                    q.kind != "public", q.kind)
 
-        ordered = sorted(latest.values(), key=priority)
+        def usable(q):
+            if q.kind == "public":
+                return True
+            regular = latest.get((*q.offer_key, "public"))
+            return q.eligible() and q.available and not (
+                regular and regular.checked_on >= q.checked_on and not regular.available)
+
+        ordered = sorted((q for q in latest.values() if usable(q)), key=priority)
         primary = ordered.pop(0) if ordered and ordered[0].bottles == 1 else None
         return replace(self, price=primary, other_prices=tuple(ordered))
 

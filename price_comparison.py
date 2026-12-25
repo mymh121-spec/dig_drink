@@ -58,6 +58,8 @@ def compare_prices(products, today, releases=None, shops=()):
         selected = (releases or {}).get(product.key)
         groups = defaultdict(dict)
         for quote in product.observed_prices:
+            if quote.kind != "public":
+                continue
             if quote.checked_on > today.isoformat() or (shops and not _at_shop(quote, shops)):
                 continue
             if selected is not None and not any(

@@ -117,7 +117,7 @@ def compare_storage(root):
     assert renamed == {(43000, 4, 9800): 6}
     assert filtered == {(None, 2, 10800): 6}
     print("입력 순서 6개 · (추천 한 병 가격, 매장 수, 100mL 중앙값)별 횟수")
-    for label, counts in (("현행", current), ("매장명에 조건 추가", renamed), ("일반가만 선별", filtered)):
+    for label, counts in (("일반가로만 입력한 대조군", current), ("매장명에 조건 추가", renamed), ("일반가만 선별", filtered)):
         print(label, dict(counts))
 
 

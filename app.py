@@ -5,7 +5,7 @@ import sys
 import tkinter as tk
 import webbrowser
 from contextlib import nullcontext
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
@@ -946,7 +946,7 @@ class CatalogDialog(tk.Toplevel):
                     releases = {p.key: tuple(r for r in matching_releases(p, parsed.release_query)
                                              if r in releases.get(p.key, p.releases)) for p in pool}
                     pool = [p for p in pool if releases[p.key]]
-            priced = self.notebook.catalog_with_prices(pool, bounds)
+            priced = self.notebook.catalog_with_prices(pool, bounds, releases=releases)
             by_key = {p.key: p for p in priced}
             has_records, ranked = PrivateTastingStore(self.notebook).recommend(priced, catalog=catalog)
             if visible is not None:
@@ -1191,7 +1191,8 @@ class CatalogDialog(tk.Toplevel):
         old = product.price
         defaults = (("전체 판매 가격 (원)", ""), ("한 병 용량 (mL)", old.ml if old else ""),
                     ("확인한 매장·지점", ""), ("판매 페이지 URL", ""), ("확인일", date.today().isoformat()),
-                    ("판매 단위 (병 수)", 1), ("빈티지·배치·캐스크 (선택)", ""))
+                    ("판매 단위 (병 수)", 1), ("빈티지·배치·캐스크 (선택)", ""),
+                    ("할인 시작 (한국 YYYY-MM-DD HH:MM)", ""), ("할인 종료 (한국 YYYY-MM-DD HH:MM)", ""))
         entries = []
         for row, (label, value) in enumerate(defaults):
             ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", padx=(0, 10), pady=2)
@@ -1201,14 +1202,26 @@ class CatalogDialog(tk.Toplevel):
             entries.append(entry)
         available = tk.BooleanVar(window, True)
         ttk.Checkbutton(frame, text="확인 당시 구매 가능", variable=available).grid(row=len(entries), column=1, sticky="w")
+        kinds = {"일반가": "public", "회원가": "member", "쿠폰가": "coupon"}
+        kind = tk.StringVar(window, "일반가")
+        confirmed = tk.BooleanVar(window, False)
+        ttk.Combobox(frame, textvariable=kind, values=tuple(kinds), state="readonly").grid(
+            row=len(entries) + 1, column=0)
+        ttk.Checkbutton(frame, text="내 할인 자격 확인 (개인 예산에만 적용)", variable=confirmed).grid(
+            row=len(entries) + 1, column=1, sticky="w")
 
         def save():
-            cost, volume, shop, url, day, bottles, edition = (entry.get().strip() for entry in entries)
+            cost, volume, shop, url, day, bottles, edition, start, end = (entry.get().strip() for entry in entries)
             try:
                 if not re.fullmatch(r"(?:\d+|\d{1,3}(?:,\d{3})+)", cost) or not volume.isdecimal() or not bottles.isdecimal():
                     raise ValueError("가격, 용량, 병 수를 양의 정수로 입력해 주세요.")
+                def kst(value):
+                    if not value:
+                        return ""
+                    return datetime.strptime(value, "%Y-%m-%d %H:%M").replace(
+                        tzinfo=timezone(timedelta(hours=9))).isoformat()
                 price = BottlePrice(int(cost.replace(",", "")), int(volume), shop, url, day, available.get(),
-                                    int(bottles), edition)
+                                    int(bottles), edition, kinds[kind.get()], kst(start), kst(end), confirmed.get())
                 self.notebook.save_bottle_price(product, price)
                 self.products = self.notebook.catalog_with_prices(self.products)
             except (ValueError, sqlite3.Error) as error:
@@ -1230,7 +1243,7 @@ class CatalogDialog(tk.Toplevel):
                 self.refresh()
             self.status.set("이 PC에 판매 가격을 저장했습니다.")
 
-        ttk.Button(frame, text="저장", command=save).grid(row=len(entries) + 1, column=1, sticky="e", pady=(6, 0))
+        ttk.Button(frame, text="저장", command=save).grid(row=len(entries) + 2, column=1, sticky="e", pady=(6, 0))
         entries[0].focus_set()
 
     def open_direct_routes(self, *, category="", request=None):
@@ -1534,6 +1547,7 @@ class App:
 
     def load_note(self, note_id: int | None, note: Note):
         self.open_id, self.open_note = note_id, note
+        self.edit_snapshot = self.notebook.edit_state(note_id) if note_id is not None else None
         self.pending_interest_id = None
         self.pending_product = None
         self.retaste_button.configure(state="disabled" if note_id is None else "normal")
@@ -1610,6 +1624,25 @@ class App:
         try:
             if product is not None:
                 note_id = self.notebook.save(note, product=product)
+            elif self.open_id is not None:
+                state = self.edit_snapshot
+                if state[1] != self.open_note:
+                    raise ValueError("기록이 변경되었습니다. 다시 열어 주세요.")
+                target, keep = None, True
+                if state[2] is not None and label_key(note.drink) != label_key(self.open_note.drink):
+                    choices = [p for p in load_catalog() if label_key(note.drink) in
+                               {label_key(n) for n in (p.korean_name, p.name, *p.aliases)}]
+                    target = choices[0] if len(choices) == 1 else None
+                    if not target or target.key != state[3]:
+                        action = (f"‘{target.korean_name or target.name}’에 연결" if target else
+                                  "제품을 하나로 확인할 수 없어 기존 연결 해제")
+                        decision = messagebox.askyesnocancel("시음 제품 확인",
+                            f"제품명 변경 시 어떻게 저장할까요?\n예 — {action}\n아니요 — 표기만 바꾸고 기존 제품 유지"
+                            "\n취소 — 수정 화면으로 돌아가기", parent=self.root)
+                        if decision is None:
+                            return
+                        keep = not decision
+                note_id = self.notebook.revise_tasting(state, note, target=target, keep_link=keep)
             elif self.pending_interest_id is None:
                 note_id = self.notebook.save(note, self.open_id)
             else:

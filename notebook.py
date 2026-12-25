@@ -326,6 +326,14 @@ def _refresh_note_search(db: sqlite3.Connection) -> None:
 
 
 def _install_price_observations(db):
+    # Keep existing public observations intact, including legacy databases.
+    db.execute("""CREATE TABLE IF NOT EXISTS discount_observations (
+        product_key TEXT NOT NULL, shop_key TEXT NOT NULL, ml INTEGER NOT NULL, bottles INTEGER NOT NULL,
+        edition_key TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('member','coupon')),
+        checked_on TEXT NOT NULL, krw INTEGER NOT NULL, shop TEXT NOT NULL, edition TEXT NOT NULL,
+        url TEXT NOT NULL, available INTEGER NOT NULL, valid_from TEXT NOT NULL, valid_until TEXT NOT NULL,
+        confirmed INTEGER NOT NULL,
+        PRIMARY KEY(product_key, shop_key, ml, bottles, edition_key, kind, checked_on DESC))""")
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='price_observations'").fetchone():
         return
     db.execute("""CREATE TABLE price_observations (
@@ -414,7 +422,7 @@ class Notebook:
         with closing(sqlite3.connect(self.path)) as db:
             return [Path(path) for path, in db.execute("SELECT path FROM recommendation_files ORDER BY path")]
 
-    def catalog_with_prices(self, products, bounds=None):
+    def catalog_with_prices(self, products, bounds=None, *, releases=None):
         from catalog import BottlePrice
         products = list(products)
         keys = list(dict.fromkeys(p.key for p in products))
@@ -431,18 +439,41 @@ class Notebook:
                     WHERE position=1""", (*batch, today.isoformat()))
                 for key, krw, ml, shop, url, day, available, bottles, edition in rows:
                     quotes[key].append(BottlePrice(krw, ml, shop, url, day, bool(available), bottles, edition))
-        return [p.with_prices(quotes[p.key], today, bounds) for p in products]
+                discounts = db.execute(f"""SELECT product_key, krw, ml, shop, url, checked_on, available,
+                        bottles, edition, kind, valid_from, valid_until, confirmed
+                    FROM (SELECT *, ROW_NUMBER() OVER (
+                        PARTITION BY product_key, shop_key, ml, bottles, edition_key, kind ORDER BY checked_on DESC
+                    ) AS position FROM discount_observations WHERE product_key IN ({marks}) AND checked_on <= ?)
+                    WHERE position=1""", (*batch, today.isoformat()))
+                for key, krw, ml, shop, url, day, stock, bottles, edition, kind, start, end, ok in discounts:
+                    quotes[key].append(BottlePrice(krw, ml, shop, url, day, bool(stock), bottles, edition,
+                                                   kind, start, end, bool(ok)))
+        return [p.with_prices(quotes[p.key], today, bounds, releases=(releases or {}).get(p.key)) for p in products]
 
     def save_bottle_price(self, product, price):
         price.validate()
         if price.checked_on > date.today().isoformat():
             raise ValueError("확인일은 오늘 또는 이전 날짜로 입력해 주세요.")
-        if any(q.offer_key == price.offer_key and price.checked_on < q.checked_on <= date.today().isoformat()
+        if any(q.kind == price.kind and q.offer_key == price.offer_key
+               and price.checked_on < q.checked_on <= date.today().isoformat()
                for q in product.observed_prices):
             raise ValueError("같은 판매 조건에 이미 더 최근 가격이 있습니다.")
         identity = (product.key, *price.offer_key)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            if price.kind != "public":
+                latest, = db.execute("""SELECT MAX(checked_on) FROM discount_observations
+                    WHERE product_key=? AND shop_key=? AND ml=? AND bottles=? AND edition_key=? AND kind=?""",
+                    (*identity, price.kind)).fetchone()
+                if latest and latest > price.checked_on:
+                    raise ValueError("같은 할인 조건에 이미 더 최근 가격이 있습니다.")
+                db.execute("""INSERT INTO discount_observations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(product_key, shop_key, ml, bottles, edition_key, kind, checked_on) DO UPDATE SET
+                    krw=excluded.krw, shop=excluded.shop, edition=excluded.edition, url=excluded.url,
+                    available=excluded.available, valid_from=excluded.valid_from, valid_until=excluded.valid_until,
+                    confirmed=excluded.confirmed""", (*identity, price.kind, price.checked_on, price.krw, price.shop,
+                    price.edition, price.url, price.available, price.valid_from, price.valid_until, price.confirmed))
+                return
             latest, = db.execute("""SELECT MAX(checked_on) FROM price_observations
                 WHERE product_key=? AND shop_key=? AND ml=? AND bottles=? AND edition_key=?""", identity).fetchone()
             if latest and latest > price.checked_on:
@@ -577,6 +608,47 @@ class Notebook:
             row = db.execute("SELECT interest_id FROM interest_tastings WHERE note_id=?", (note_id,)).fetchone()
             return row[0] if row else None
 
+    @staticmethod
+    def _edit_state(db, note_id):
+        row = db.execute("""SELECT n.tasted_on,n.drink,n.body,n.edition,n.conditions,
+                            t.interest_id,i.product_key,r.recipe_id,r.version
+                            FROM notes n LEFT JOIN interest_tastings t ON t.note_id=n.id
+                            LEFT JOIN interests i ON i.id=t.interest_id
+                            LEFT JOIN recipe_tastings r ON r.note_id=n.id WHERE n.id=?""", (note_id,)).fetchone()
+        if not row:
+            raise ValueError("수정할 기록을 찾을 수 없습니다.")
+        feedback = tuple(db.execute("SELECT * FROM observations WHERE note_id=? ORDER BY id", (note_id,)))
+        return (note_id, Note(*row[:5]), *row[5:], feedback)
+
+    def edit_state(self, note_id):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN")
+            return self._edit_state(db, note_id)
+
+    def revise_tasting(self, expected, note, *, target=None, keep_link=False):
+        """Commit the confirmed link and note together. Never rewrite past recipe versions."""
+        note.validate()
+        note_id = expected[0]
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("BEGIN IMMEDIATE")
+            if self._edit_state(db, note_id) != expected:
+                raise ValueError("시음이나 연결 정보가 변경되었습니다. 기록을 다시 열어 주세요.")
+            if not keep_link:
+                if target is None:
+                    db.execute("DELETE FROM interest_tastings WHERE note_id=?", (note_id,))
+                else:
+                    if label_key(note.drink) not in {label_key(n) for n in
+                            (target.korean_name, target.name, *target.aliases)}:
+                        raise ValueError("선택한 제품과 시음 이름이 일치하지 않습니다.")
+                    interest_id, _ = self._ensure_interest(db, target)
+                    db.execute("""INSERT INTO interest_tastings(note_id,interest_id) VALUES (?,?)
+                                  ON CONFLICT(note_id) DO UPDATE SET interest_id=excluded.interest_id""",
+                               (note_id, interest_id))
+            db.execute("""UPDATE notes SET tasted_on=?, drink=?, body=?, edition=?, conditions=? WHERE id=?""",
+                       (note.tasted_on, note.drink, note.body, note.edition, note.conditions, note_id))
+        return note_id
+
     def interests(self) -> list[Interest]:
         with closing(sqlite3.connect(self.path)) as db:
             rows = db.execute(
@@ -654,6 +726,15 @@ class Notebook:
                     if link.rowcount != 1:
                         raise ValueError("연결할 관심 제품을 찾을 수 없습니다.")
                 return saved_id
+            # Spelling changes are allowed. A recognized product change needs confirmation.
+            db.execute("BEGIN IMMEDIATE")
+            current = self._edit_state(db, note_id)
+            if current[2] is not None and label_key(current[1].drink) != label_key(note.drink):
+                from catalog import load_catalog
+                matched = {p.key for p in load_catalog() if label_key(note.drink) in
+                           {label_key(n) for n in (p.korean_name, p.name, *p.aliases)}}
+                if matched and matched != {current[3]}:
+                    raise ValueError("제품이 달라졌습니다. 시음 기록 수정에서 연결할 제품을 확인하세요.")
             result = db.execute(
                 "UPDATE notes SET tasted_on=?, drink=?, body=?, edition=?, conditions=? "
                 "WHERE id=?",
